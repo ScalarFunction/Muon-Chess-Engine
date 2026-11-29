@@ -13,13 +13,17 @@ inline constexpr const char* STARTPOS_FEN =
     "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
 
 struct UndoInfo {
-    Key          key           = 0ULL;
-    Key          pawnKey       = 0ULL;
-    Piece        captured      = NO_PIECE;
-    Square       epSquare      = SQ_NONE;
-    std::uint8_t castling      = NO_CASTLING;
-    std::uint8_t halfmoveClock = 0;
-    int          pliesFromNull = 0;
+    Key          key                 = 0ULL;
+    Key          pawnKey             = 0ULL;
+    Key          nonPawnKey[COLOR_NB]{0ULL, 0ULL};
+    Key          minorKey            = 0ULL;
+    Score        psqt{};
+    int          phase               = 0;
+    Piece        captured            = NO_PIECE;
+    Square       epSquare            = SQ_NONE;
+    std::uint8_t castling            = NO_CASTLING;
+    std::uint8_t halfmoveClock       = 0;
+    int          pliesFromNull       = 0;
 };
 
 class Position {
@@ -35,6 +39,10 @@ public:
     Color side_to_move() const noexcept { return stm_; }
     Key key() const noexcept { return key_; }
     Key pawn_key() const noexcept { return pawnKey_; }
+    Key non_pawn_key(Color c) const noexcept { return nonPawnKey_[static_cast<std::size_t>(c)]; }
+    Key minor_key() const noexcept { return minorKey_; }
+    Score psqt_score() const noexcept { return psqt_; }
+    int game_phase() const noexcept { return phase_; }
     Square ep_square() const noexcept { return epSquare_; }
     std::uint8_t castling_rights() const noexcept { return castling_; }
     int halfmove_clock() const noexcept { return static_cast<int>(halfmoveClock_); }
@@ -84,6 +92,7 @@ public:
     bool in_check() const noexcept { return is_square_attacked(king_square(stm_), ~stm_); }
     bool in_check(Color c) const noexcept { return is_square_attacked(king_square(c), ~c); }
     bool gives_check(Move m) const noexcept;
+    bool is_pseudo_legal(Move m) const noexcept;
 
     // Make/unmake move (returns false and leaves state untouched if move leaves king in check)
     bool make_move(Move m, UndoInfo& undo) noexcept;
@@ -125,8 +134,12 @@ private:
     int          fullmoveNumber_ = 1;
     int          pliesFromNull_  = 0;
 
-    Key key_     = 0ULL;
-    Key pawnKey_ = 0ULL;
+    Key   key_                  = 0ULL;
+    Key   pawnKey_              = 0ULL;
+    Key   nonPawnKey_[COLOR_NB]{0ULL, 0ULL};
+    Key   minorKey_             = 0ULL;
+    Score psqt_{};
+    int   phase_                = 0;
 
     // Prior position Zobrist keys (excluding current position) for repetition detection
     std::vector<Key> history_;

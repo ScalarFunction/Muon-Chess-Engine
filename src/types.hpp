@@ -13,7 +13,7 @@ using Key      = std::uint64_t;
 using Value    = int;
 
 inline constexpr const char* ENGINE_NAME    = "Muon";
-inline constexpr const char* ENGINE_VERSION = "1.1";
+inline constexpr const char* ENGINE_VERSION = "1.2";
 inline constexpr const char* ENGINE_AUTHOR  = "Lucas Harris";
 
 inline constexpr int MAX_PLY   = 128;

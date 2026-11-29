@@ -24,12 +24,15 @@ inline void push_promotions(MoveList& list, Square from, Square to, bool isCap) 
 
 template<Color Us, GenMode Mode>
 void generate_pawns(const Position& pos, MoveList& list) noexcept {
-    constexpr Color    Them     = ~Us;
-    constexpr Bitboard Rank3BB  = (Us == WHITE) ? bb::RANK_3 : bb::RANK_6;
-    constexpr Bitboard Rank7BB  = (Us == WHITE) ? bb::RANK_7 : bb::RANK_2;
-    constexpr int      Up       = (Us == WHITE) ? 8  : -8;
-    constexpr int      UpRight  = (Us == WHITE) ? 9  : -7;
-    constexpr int      UpLeft   = (Us == WHITE) ? 7  : -9;
+    constexpr Color    Them       = ~Us;
+    constexpr Bitboard Rank3BB    = (Us == WHITE) ? bb::RANK_3 : bb::RANK_6;
+    constexpr Bitboard Rank7BB    = (Us == WHITE) ? bb::RANK_7 : bb::RANK_2;
+    constexpr int      Up         = (Us == WHITE) ? 8  : -8;
+    constexpr int      UpRight    = (Us == WHITE) ? 9  : -7;
+    constexpr int      UpLeft     = (Us == WHITE) ? 7  : -9;
+    constexpr bool     QuietStage = (Mode == GenMode::ALL || Mode == GenMode::QUIETS);
+    constexpr bool     NoisyStage = (Mode == GenMode::ALL || Mode == GenMode::NOISY || Mode == GenMode::CAPTURES);
+    constexpr bool     FullPromo  = (Mode == GenMode::ALL || Mode == GenMode::NOISY);
 
     const Bitboard empty   = ~pos.occupied();
     const Bitboard enemies = pos.pieces(Them);
@@ -48,8 +51,7 @@ void generate_pawns(const Position& pos, MoveList& list) noexcept {
         return (Us == WHITE) ? bb::shift_nw(b) : bb::shift_sw(b);
     };
 
-    // Quiet pushes (only in ALL mode)
-    if constexpr (Mode == GenMode::ALL) {
+    if constexpr (QuietStage) {
         Bitboard single = shift_up(nonPromoPawns) & empty;
         Bitboard dbl    = shift_up(single & Rank3BB) & empty;
 
@@ -63,8 +65,7 @@ void generate_pawns(const Position& pos, MoveList& list) noexcept {
         }
     }
 
-    // Standard (non-promotion) pawn captures
-    {
+    if constexpr (NoisyStage) {
         Bitboard capR = shift_ur(nonPromoPawns) & enemies;
         Bitboard capL = shift_ul(nonPromoPawns) & enemies;
         while (capR) {
@@ -75,54 +76,51 @@ void generate_pawns(const Position& pos, MoveList& list) noexcept {
             const Square to = bb::pop_lsb(capL);
             list.push(make_move(static_cast<Square>(static_cast<int>(to) - UpLeft), to, MF_CAPTURE));
         }
-    }
 
-    // Promotions (generated in both ALL and CAPTURES modes)
-    if (promoPawns) {
-        Bitboard pushPromo = shift_up(promoPawns) & empty;
-        Bitboard capRPromo = shift_ur(promoPawns) & enemies;
-        Bitboard capLPromo = shift_ul(promoPawns) & enemies;
+        if (promoPawns) {
+            Bitboard pushPromo = shift_up(promoPawns) & empty;
+            Bitboard capRPromo = shift_ur(promoPawns) & enemies;
+            Bitboard capLPromo = shift_ul(promoPawns) & enemies;
 
-        while (pushPromo) {
-            const Square to = bb::pop_lsb(pushPromo);
-            const Square from = static_cast<Square>(static_cast<int>(to) - Up);
-            if constexpr (Mode == GenMode::ALL) {
-                push_promotions(list, from, to, false);
-            } else {
-                // QSearch needs queen promotion (and knight promotion for check forks)
-                list.push(make_move(from, to, MF_PROMO_Q));
-                list.push(make_move(from, to, MF_PROMO_N));
+            while (pushPromo) {
+                const Square to = bb::pop_lsb(pushPromo);
+                const Square from = static_cast<Square>(static_cast<int>(to) - Up);
+                if constexpr (FullPromo) {
+                    push_promotions(list, from, to, false);
+                } else {
+                    list.push(make_move(from, to, MF_PROMO_Q));
+                    list.push(make_move(from, to, MF_PROMO_N));
+                }
+            }
+            while (capRPromo) {
+                const Square to = bb::pop_lsb(capRPromo);
+                const Square from = static_cast<Square>(static_cast<int>(to) - UpRight);
+                if constexpr (FullPromo) {
+                    push_promotions(list, from, to, true);
+                } else {
+                    list.push(make_move(from, to, MF_PROMO_CAP_Q));
+                    list.push(make_move(from, to, MF_PROMO_CAP_N));
+                }
+            }
+            while (capLPromo) {
+                const Square to = bb::pop_lsb(capLPromo);
+                const Square from = static_cast<Square>(static_cast<int>(to) - UpLeft);
+                if constexpr (FullPromo) {
+                    push_promotions(list, from, to, true);
+                } else {
+                    list.push(make_move(from, to, MF_PROMO_CAP_Q));
+                    list.push(make_move(from, to, MF_PROMO_CAP_N));
+                }
             }
         }
-        while (capRPromo) {
-            const Square to = bb::pop_lsb(capRPromo);
-            const Square from = static_cast<Square>(static_cast<int>(to) - UpRight);
-            if constexpr (Mode == GenMode::ALL) {
-                push_promotions(list, from, to, true);
-            } else {
-                list.push(make_move(from, to, MF_PROMO_CAP_Q));
-                list.push(make_move(from, to, MF_PROMO_CAP_N));
-            }
-        }
-        while (capLPromo) {
-            const Square to = bb::pop_lsb(capLPromo);
-            const Square from = static_cast<Square>(static_cast<int>(to) - UpLeft);
-            if constexpr (Mode == GenMode::ALL) {
-                push_promotions(list, from, to, true);
-            } else {
-                list.push(make_move(from, to, MF_PROMO_CAP_Q));
-                list.push(make_move(from, to, MF_PROMO_CAP_N));
-            }
-        }
-    }
 
-    // En passant capture
-    const Square ep = pos.ep_square();
-    if (ep != SQ_NONE) {
-        Bitboard epAttackers = nonPromoPawns & bb::pawn_attacks(Them, ep);
-        while (epAttackers) {
-            const Square from = bb::pop_lsb(epAttackers);
-            list.push(make_move(from, ep, MF_EN_PASSANT));
+        const Square ep = pos.ep_square();
+        if (ep != SQ_NONE) {
+            Bitboard epAttackers = nonPromoPawns & bb::pawn_attacks(Them, ep);
+            while (epAttackers) {
+                const Square from = bb::pop_lsb(epAttackers);
+                list.push(make_move(from, ep, MF_EN_PASSANT));
+            }
         }
     }
 }
@@ -134,10 +132,15 @@ void generate_piece_moves(const Position& pos, MoveList& list,
     while (pcs) {
         const Square from = bb::pop_lsb(pcs);
         Bitboard atk = bb::attacks_bb(Pt, from, occ) & targets;
-        if constexpr (Mode == GenMode::CAPTURES) {
+        if constexpr (Mode == GenMode::CAPTURES || Mode == GenMode::NOISY) {
             while (atk) {
                 const Square to = bb::pop_lsb(atk);
                 list.push(make_move(from, to, MF_CAPTURE));
+            }
+        } else if constexpr (Mode == GenMode::QUIETS) {
+            while (atk) {
+                const Square to = bb::pop_lsb(atk);
+                list.push(make_move(from, to, MF_QUIET));
             }
         } else {
             Bitboard caps = atk & enemies;
@@ -193,7 +196,10 @@ void generate_impl(const Position& pos, MoveList& list) noexcept {
     list.clear();
     const Bitboard occ     = pos.occupied();
     const Bitboard enemies = pos.pieces(~Us);
-    const Bitboard targets = (Mode == GenMode::CAPTURES) ? enemies : ~pos.pieces(Us);
+    constexpr bool TacticalTargets = (Mode == GenMode::CAPTURES || Mode == GenMode::NOISY);
+    const Bitboard targets = TacticalTargets ? enemies
+                           : (Mode == GenMode::QUIETS) ? ~occ
+                           : ~pos.pieces(Us);
 
     generate_pawns<Us, Mode>(pos, list);
     generate_piece_moves<Us, KNIGHT, Mode>(pos, list, occ, targets, enemies);
@@ -202,11 +208,28 @@ void generate_impl(const Position& pos, MoveList& list) noexcept {
     generate_piece_moves<Us, QUEEN,  Mode>(pos, list, occ, targets, enemies);
     generate_piece_moves<Us, KING,   Mode>(pos, list, occ, targets, enemies);
 
-    if constexpr (Mode == GenMode::ALL) {
+    if constexpr (Mode == GenMode::ALL || Mode == GenMode::QUIETS) {
         if (pos.castling_rights() & (Us == WHITE ? WHITE_CASTLE : BLACK_CASTLE)) {
             generate_castling<Us>(pos, list, occ);
         }
     }
+}
+
+// Verifies exact NOISY U QUIETS == ALL partition and is_pseudo_legal() consistency
+bool verify_stage_and_pl(const Position& pos) noexcept {
+    MoveList all, noisy, quiets;
+    generate_all(pos, all);
+    generate_noisy(pos, noisy);
+    generate_quiets(pos, quiets);
+    if (all.size() != noisy.size() + quiets.size()) return false;
+    for (Move m : all) {
+        if (!pos.is_pseudo_legal(m)) return false;
+        int hits = 0;
+        for (Move n : noisy)  if (n == m) ++hits;
+        for (Move q : quiets) if (q == m) ++hits;
+        if (hits != 1) return false;
+    }
+    return true;
 }
 
 } // namespace
@@ -223,6 +246,20 @@ void generate_captures(const Position& pos, MoveList& list) noexcept {
         generate_impl<WHITE, GenMode::CAPTURES>(pos, list);
     else
         generate_impl<BLACK, GenMode::CAPTURES>(pos, list);
+}
+
+void generate_noisy(const Position& pos, MoveList& list) noexcept {
+    if (pos.side_to_move() == WHITE)
+        generate_impl<WHITE, GenMode::NOISY>(pos, list);
+    else
+        generate_impl<BLACK, GenMode::NOISY>(pos, list);
+}
+
+void generate_quiets(const Position& pos, MoveList& list) noexcept {
+    if (pos.side_to_move() == WHITE)
+        generate_impl<WHITE, GenMode::QUIETS>(pos, list);
+    else
+        generate_impl<BLACK, GenMode::QUIETS>(pos, list);
 }
 
 void generate_legal(Position& pos, MoveList& list) noexcept {
@@ -306,7 +343,6 @@ bool run_perft_suite() {
         std::uint64_t expected;
     };
 
-    // Standard Chess Programming Wiki canonical FIDE perft suite
     static constexpr std::array<PerftCase, 6> SUITE = {{
         {"Startpos",
          "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
@@ -339,12 +375,13 @@ bool run_perft_suite() {
     Position pos;
     for (const auto& tc : SUITE) {
         pos.set_fen(tc.fen);
+        const bool stageOk = verify_stage_and_pl(pos);
         const auto t0 = Clock::now();
         const std::uint64_t got = perft(pos, tc.depth);
         const auto t1 = Clock::now();
         const double secs = std::chrono::duration<double>(t1 - t0).count();
         const double mnps = (secs > 1e-6) ? (static_cast<double>(got) / secs / 1e6) : 0.0;
-        const bool ok = (got == tc.expected);
+        const bool ok = (got == tc.expected) && stageOk;
         allPassed = allPassed && ok;
         totalNodes += got;
 
