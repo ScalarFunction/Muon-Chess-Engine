@@ -42,7 +42,7 @@ struct TimeBudget {
 // Static Exchange Evaluation: returns true iff static swap-off on `m` achieves >= threshold cp
 bool see_ge(const Position& pos, Move m, int threshold) noexcept;
 
-// Compute conservative soft and hard millisecond budgets for UCI clocks (blitz/bullet safe)
+// Compute conservative soft and hard millisecond budgets for UCI clocks (blitz/bullet/classical)
 TimeBudget compute_time_budget(const SearchLimits& limits, Color stm,
                                int moveOverheadMs) noexcept;
 
@@ -77,22 +77,42 @@ public:
     void run_bench(int depth = 10);
 
 private:
-    // Dense L2-resident 1-ply Continuation History: [stm][prevPt(0..5)][prevTo][currPt(0..5)][currTo] (576 KiB)
-    using ContHistTable = std::array<
-        std::array<std::array<std::array<std::array<std::int16_t, SQUARE_NB>, 6>, SQUARE_NB>, 6>,
-        COLOR_NB>;
+    static constexpr std::size_t CORR_SIZE = 16384;
+
+    // Continuation slice [currPt(0..5)][currTo(0..63)] = 768 bytes (12 cache lines)
+    using ContSlice = std::array<std::array<std::int16_t, SQUARE_NB>, 6>;
+    // Dense continuation table [stm][prevPt(0..5)][prevTo(0..63)] -> ContSlice (576 KiB)
+    using ContHistTable = std::array<std::array<std::array<ContSlice, SQUARE_NB>, 6>, COLOR_NB>;
 
     struct WorkerState {
         std::array<std::array<Move, 2>, MAX_PLY> killers{};
         std::array<std::array<Move, SQUARE_NB>, PIECE_NB> counterMoves{};
         std::array<std::array<std::array<int, SQUARE_NB>, SQUARE_NB>, COLOR_NB> history{};
-        std::array<std::array<std::int16_t, 16384>, COLOR_NB> pawnCorrHist{};
-        std::unique_ptr<ContHistTable> contHistory = std::make_unique<ContHistTable>();
+
+        // Properly scaled Capture History: [stm][victimPt(1..6)][from][to] (112 KiB)
+        std::array<std::array<std::array<std::array<std::int16_t, SQUARE_NB>, SQUARE_NB>, PIECE_TYPE_NB>, COLOR_NB>
+            captureHistory{};
+
+        // 1-ply (ply-1) and 2-ply (ply-2) Continuation Histories
+        std::unique_ptr<ContHistTable> contHist1 = std::make_unique<ContHistTable>();
+        std::unique_ptr<ContHistTable> contHist2 = std::make_unique<ContHistTable>();
+
+        // Multi-table Evaluation Correction History (total 258 KiB, L2-resident):
+        //   1. Pawn structure hash
+        //   2. White & Black non-pawn piece structure hashes
+        //   3. Minor+King structure hash
+        //   4. 1-ply continuation (prevPiece x prevTo) eval correction
+        std::array<std::array<std::int16_t, CORR_SIZE>, COLOR_NB> pawnCorrHist{};
+        std::array<std::array<std::array<std::int16_t, CORR_SIZE>, COLOR_NB>, COLOR_NB> nonPawnCorrHist{};
+        std::array<std::array<std::int16_t, CORR_SIZE>, COLOR_NB> minorCorrHist{};
+        std::array<std::array<std::int16_t, SQUARE_NB>, PIECE_NB> contCorrHist{};
+
         bool historyDirty = false;
 
         std::array<Move, MAX_PLY>  moveStack{};
         std::array<Piece, MAX_PLY> pieceStack{};
         std::array<Value, MAX_PLY> evalStack{};
+        std::array<int, MAX_PLY>   doubleExts{};
         std::array<std::array<Move, MAX_PLY>, MAX_PLY> pvTable{};
         std::array<int, MAX_PLY> pvLen{};
         std::array<std::uint64_t, 4096> rootMoveNodes{};
@@ -110,9 +130,16 @@ private:
         void update_pv(int ply, Move m) noexcept;
     };
 
+    static Value correct_eval(const Position& pos, const WorkerState& w,
+                              int ply, Value rawEval) noexcept;
+
+    static void update_corr_hist(const Position& pos, WorkerState& w,
+                                 int ply, int depth, Value diff) noexcept;
+
     Value negamax(Position& pos, WorkerState& w, int depth, int ply,
-                  Value alpha, Value beta, bool isPv, bool allowNull,
-                  const std::vector<Move>* rootFilter = nullptr) noexcept;
+                  Value alpha, Value beta, bool isPv, bool cutNode, bool allowNull,
+                  const std::vector<Move>* rootFilter = nullptr,
+                  Move excluded = MOVE_NONE) noexcept;
 
     Value qsearch(Position& pos, WorkerState& w, int ply,
                   Value alpha, Value beta) noexcept;
