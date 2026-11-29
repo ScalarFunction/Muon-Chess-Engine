@@ -19,9 +19,6 @@ std::string                  g_evalFile;
 constexpr std::array<int, PIECE_TYPE_NB> MG_VALUE = {0,  82, 337, 365, 477, 1025, 0};
 constexpr std::array<int, PIECE_TYPE_NB> EG_VALUE = {0,  94, 281, 297, 512,  936, 0};
 
-// Game phase increments per piece (sum at startpos = 4*1 + 4*1 + 4*2 + 2*4 = 24)
-constexpr std::array<int, PIECE_TYPE_NB> PHASE_INC = {0, 0, 1, 1, 2, 4, 0};
-
 // Classic PeSTO piece-square tables indexed from White's top-down board view:
 //   index  0.. 7 = rank 8 (a8..h8)
 //   index 56..63 = rank 1 (a1..h1)
@@ -122,7 +119,7 @@ constexpr Pst MG_QUEEN = {
     -27, -27, -16, -16,  -1,  17,  -2,   1,
      -9, -26,  -9, -10,  -2,  -4,   3,  -3,
     -14,   2, -11,  -2,  -5,   2,  14,   5,
-    -35,  -8,   11,  2,   8,  15,  -3,   1,
+    -35,  -8,  11,   2,   8,  15,  -3,   1,
      -1, -18,  -9,  10, -15, -25, -31, -50
 };
 
@@ -167,7 +164,31 @@ constexpr std::array<const Pst*, PIECE_TYPE_NB> EG_PST = {
     nullptr, &EG_PAWN, &EG_KNIGHT, &EG_BISHOP, &EG_ROOK, &EG_QUEEN, &EG_KING
 };
 
-// Positional & structural weights
+// Build compile-time pre-summed White-perspective Material + PST table
+constexpr std::array<std::array<Score, SQUARE_NB>, PIECE_NB> make_psqt_table() noexcept {
+    std::array<std::array<Score, SQUARE_NB>, PIECE_NB> tbl{};
+    for (int c = 0; c < COLOR_NB; ++c) {
+        const int sign = (c == WHITE) ? 1 : -1;
+        for (int pt = PAWN; pt <= KING; ++pt) {
+            const auto pc = static_cast<std::size_t>(
+                make_piece(static_cast<Color>(c), static_cast<PieceType>(pt)));
+            const auto pu = static_cast<std::size_t>(pt);
+            const Pst& mgTbl = *MG_PST[pu];
+            const Pst& egTbl = *EG_PST[pu];
+            for (int sq = 0; sq < SQUARE_NB; ++sq) {
+                const auto pstIdx = static_cast<std::size_t>(
+                    c == WHITE ? flip_rank(static_cast<Square>(sq)) : static_cast<Square>(sq));
+                tbl[pc][static_cast<std::size_t>(sq)] = Score{
+                    sign * (MG_VALUE[pu] + mgTbl[pstIdx]),
+                    sign * (EG_VALUE[pu] + egTbl[pstIdx])
+                };
+            }
+        }
+    }
+    return tbl;
+}
+
+// Positional & structural weights (clean Muon 1.1 calibration)
 constexpr Score BISHOP_PAIR_BONUS     { 32,  52};
 constexpr Score ISOLATED_PAWN         {-12, -17};
 constexpr Score ISOLATED_SEMI_OPEN    { -7,  -5};
@@ -209,19 +230,41 @@ constexpr Score THREAT_MINOR_ON_MAJOR {24,  18};
 constexpr Score THREAT_ROOK_ON_QUEEN  {28,  20};
 constexpr Score THREAT_HANGING_PIECE  {22,  18};
 
-// Centered mobility weights: bonus = (safeCount - center) * weight
-constexpr std::array<int, PIECE_TYPE_NB> MOB_CENTER = {0, 0, 4, 6, 7, 13, 0};
-constexpr std::array<Score, PIECE_TYPE_NB> MOB_WEIGHT = {{
-    {0, 0}, {0, 0},
-    {4, 4},   // Knight
-    {4, 4},   // Bishop
-    {2, 4},   // Rook (with battery X-ray)
-    {1, 2},   // Queen
-    {0, 0}
+// Concave non-linear mobility tables: match Muon 1.1 slope in the mid-range while
+// strongly penalizing trapped (0-1 square) pieces and tapering diminishing returns.
+constexpr std::array<Score, 9> KNIGHT_MOB = {{
+    {-30, -28}, {-16, -15}, {-8, -8}, {-3, -3}, {0, 0},
+    {  4,   4}, {  8,   8}, {11, 11}, {14, 13}
+}};
+
+constexpr std::array<Score, 14> BISHOP_MOB = {{
+    {-34, -32}, {-22, -20}, {-14, -14}, {-9, -9}, {-5, -5}, {-2, -2}, {0, 0},
+    {  4,   4}, {  8,   8}, { 12,  12}, {15, 15}, {18, 18}, {20, 20}, {22, 22}
+}};
+
+constexpr std::array<Score, 15> ROOK_MOB = {{
+    {-20, -32}, {-13, -24}, {-9, -18}, {-6, -13}, {-4, -9}, {-2, -5}, {-1, -2}, {0, 0},
+    {  2,   4}, {  4,   8}, { 6,  11}, { 8,  14}, { 9, 17}, {10, 19}, {11, 21}
+}};
+
+constexpr std::array<Score, 28> QUEEN_MOB = {{
+    {-22, -30}, {-16, -24}, {-13, -20}, {-10, -17}, {-8, -14}, {-7, -12}, {-6, -10},
+    { -5,  -8}, { -4,  -6}, { -3,  -5}, { -2,  -4}, {-1,  -3}, {-1,  -1}, { 0,   0},
+    {  1,   2}, {  2,   4}, {  3,   6}, {  4,   8}, { 5,   9}, { 6,  11}, { 7,  12},
+    {  7,  14}, {  8,  15}, {  9,  16}, {  9,  17}, {10,  18}, {10,  19}, {11,  20}
 }};
 
 // King safety attacker weights per king-ring hit
 constexpr std::array<int, PIECE_TYPE_NB> KING_ATK_WEIGHT = {0, 0, 2, 2, 3, 5, 0};
+
+// Manhattan distance from board center (d4/e4/d5/e5 = 0, corners a1/h8 = 6) for bare-king mop-up
+constexpr int center_distance(Square s) noexcept {
+    const int f = file_of(s);
+    const int r = rank_of(s);
+    const int df = (f < 4) ? (3 - f) : (f - 4);
+    const int dr = (r < 4) ? (3 - r) : (r - 4);
+    return df + dr;
+}
 
 // Thread-local Pawn Structure Hash Table (16,384 slots = 512 KiB per thread, lock-free)
 inline constexpr std::size_t PAWN_HASH_SIZE = 16384;
@@ -255,12 +298,10 @@ Score eval_pawns_side(const Position& pos, Bitboard& passedOut) noexcept {
         const Bitboard fwdOwn    = bb::forward_file(Us, sq) & ownPawns;
         const Bitboard fwdEnemy  = bb::forward_file(Us, sq) & enemyPawns;
 
-        // Doubled pawn (another friendly pawn ahead on the same file)
         if (fwdOwn) {
             s += DOUBLED_PAWN;
         }
 
-        // Isolated vs connected/phalanx vs backward
         const bool isolated  = (ownPawns & adjMask) == 0ULL;
         const bool connected = (bit & (defended | phalanx)) != 0ULL;
         const bool isPassed  = (bb::passed_mask(Us, sq) & enemyPawns) == 0ULL && (fwdOwn == 0ULL);
@@ -273,8 +314,6 @@ Score eval_pawns_side(const Position& pos, Bitboard& passedOut) noexcept {
         } else if (connected) {
             s += CONNECTED_PAWN[static_cast<std::size_t>(rRank)];
         } else if (!isPassed) {
-            // Backward pawn: all adjacent friendly pawns have advanced ahead of sq,
-            // and the stop square is blocked or controlled by an enemy pawn.
             const Bitboard supportSpan = adjMask & ~bb::passed_mask(Us, sq);
             if ((ownPawns & supportSpan) == 0ULL) {
                 const Square stopSq = static_cast<Square>(static_cast<int>(sq) + pawn_push(Us));
@@ -326,7 +365,7 @@ struct SideAttacks {
     int kingAtkUnits = 0;
 };
 
-// Dynamic passed-pawn interaction with live blockers, rooks, and endgame king distances
+// Dynamic passed-pawn interaction with live blockers, rooks, king distances, and Rule of the Square
 template<Color Us>
 Score eval_passed_dynamic(const Position& pos, Bitboard passers,
                           Bitboard enemyAllAtk) noexcept {
@@ -338,28 +377,42 @@ Score eval_passed_dynamic(const Position& pos, Bitboard passers,
     const Square   enemyKing = pos.king_square(Them);
     const Bitboard ownRooks  = pos.pieces(Us, ROOK);
     const Bitboard oppRooks  = pos.pieces(Them, ROOK);
+    const bool     oppNoPieces = (pos.non_pawn_phase(Them) == 0);
+    const int      tempoTurn   = (pos.side_to_move() == Us) ? 0 : 1;
 
     Score s{};
     while (passers) {
-        const Square sq    = bb::pop_lsb(passers);
-        const int    rRank = relative_rank(Us, sq);
+        const Square sq     = bb::pop_lsb(passers);
+        const int    rRank  = relative_rank(Us, sq);
         const Square stopSq = static_cast<Square>(static_cast<int>(sq) + pawn_push(Us));
         if (!is_ok(stopSq)) continue;
 
         const Bitboard stopBit = bb::square_bb(stopSq);
+        const bool pathClear   = (bb::forward_file(Us, sq) & occ) == 0ULL;
+
         if ((occ & stopBit) == 0ULL) {
             s += PASSED_FREE_STOP;
             if ((enemyAllAtk & stopBit) == 0ULL) {
                 s += PASSED_SAFE_STOP;
             }
-            if ((bb::forward_file(Us, sq) & occ) == 0ULL) {
+            if (pathClear) {
                 s += PASSED_CLEAR_PATH;
             }
         } else if (pos.pieces(Them) & stopBit) {
             s += PASSED_BLOCKADED;
         }
 
-        // Endgame king proximity to stop square (guides king races & defensive blockades)
+        // Rule of the Square: unstoppable passer in pawn endgames
+        if (oppNoPieces && pathClear) {
+            const Square promoSq = make_square(file_of(sq), Us == WHITE ? 7 : 0);
+            const int pawnSteps  = (rRank == 1) ? 5 : (7 - rRank); // Account for 2-square first push
+            const int kingSteps  = chebyshev_distance(enemyKing, promoSq) - tempoTurn;
+            if (pawnSteps < kingSteps) {
+                s.eg += 280 + 25 * rRank;
+            }
+        }
+
+        // Endgame king proximity to stop square
         if (rRank >= 3) {
             const int w = rRank - 2;
             const int kingProx = chebyshev_distance(enemyKing, stopSq) * 5
@@ -394,14 +447,12 @@ Score eval_threats_side(const Position& pos,
 
     Score s{};
 
-    // 1. Direct pawn attacks on enemy minors/majors
     const Bitboard pawnAtk = usAtk.byType[PAWN];
     if (pawnAtk & themPieces) {
         s += THREAT_PAWN_ON_MINOR * bb::popcount(pawnAtk & themMinors);
         s += THREAT_PAWN_ON_MAJOR * bb::popcount(pawnAtk & themMajors);
     }
 
-    // 2. Safe 1-step pawn pushes creating immediate new pawn attacks on enemy pieces
     const Bitboard safePushSq = ((Us == WHITE) ? bb::shift_north(ownPawns) : bb::shift_south(ownPawns))
                               & ~occ & ~themAtk.all;
     if (safePushSq) {
@@ -411,18 +462,15 @@ Score eval_threats_side(const Position& pos,
         }
     }
 
-    // 3. Minor attacks on enemy rooks & queens
     const Bitboard minorAtk = usAtk.byType[KNIGHT] | usAtk.byType[BISHOP];
     if (minorAtk & themMajors) {
         s += THREAT_MINOR_ON_MAJOR * bb::popcount(minorAtk & themMajors);
     }
 
-    // 4. Rook attacks on enemy queens
     if (usAtk.byType[ROOK] & themQueens) {
         s += THREAT_ROOK_ON_QUEEN * bb::popcount(usAtk.byType[ROOK] & themQueens);
     }
 
-    // 5. Loose / undefended non-pawn enemy pieces attacked by Us
     const Bitboard hanging = themPieces & usAtk.all & ~themAtk.all;
     if (hanging) {
         s += THREAT_HANGING_PIECE * bb::popcount(hanging);
@@ -431,8 +479,7 @@ Score eval_threats_side(const Position& pos,
     return s;
 }
 
-// Compute safety of Us's king against Them's shelter pressure, pawn storm, and check threats.
-// Returns non-positive Score (0 = completely safe, negative = king danger deficit).
+// Defensive king safety (shelter deficit, pawn storm, safe checks, quadratic danger)
 template<Color Us>
 Score eval_king_safety_side(const Position& pos,
                             const SideAttacks& usAtk,
@@ -454,7 +501,6 @@ Score eval_king_safety_side(const Position& pos,
 
     int shelterPenalty = 0;
 
-    // Penalize lingering uncastled king on d1/e1 or d8/e8 with open/exposed center
     if (kr == 0 && (kf == 3 || kf == 4) && enemyHasQueen) {
         const Bitboard centerShield = (bb::FILE_D | bb::FILE_E)
                                     & (Us == WHITE ? (bb::RANK_2 | bb::RANK_3)
@@ -468,7 +514,6 @@ Score eval_king_safety_side(const Position& pos,
         }
     }
 
-    // Pawn shelter deficit & enemy pawn storm across king's 3-file flank
     if (kr <= 2) {
         const int centerF = std::clamp(kf, 1, 6);
         const Bitboard r2 = bb::RANK_BB[static_cast<std::size_t>(Us == WHITE ? 1 : 6)];
@@ -477,42 +522,37 @@ Score eval_king_safety_side(const Position& pos,
         const Bitboard r5 = bb::RANK_BB[static_cast<std::size_t>(Us == WHITE ? 4 : 3)];
 
         for (int f = centerF - 1; f <= centerF + 1; ++f) {
-            const Bitboard fm        = bb::FILE_BB[static_cast<std::size_t>(f)];
-            const Bitboard ownOnFile = ownPawns & fm;
-            const Bitboard oppOnFile = enemyPawns & fm;
+            const Bitboard fm         = bb::FILE_BB[static_cast<std::size_t>(f)];
+            const Bitboard ownOnFile  = ownPawns & fm;
+            const Bitboard oppOnFile  = enemyPawns & fm;
             const bool     isKingFile = (f == kf);
 
-            // Own pawn shield deficit (0 when unmoved on rank 2)
             if (ownOnFile & r2) {
-                // Intact rank-2 shield: 0 penalty
+                // Intact rank-2 shield
             } else if (ownOnFile & r3) {
                 shelterPenalty += isKingFile ? 10 : 6;
             } else if (ownOnFile & r4) {
                 shelterPenalty += isKingFile ? 16 : 12;
             } else {
-                // Missing shield pawn -> semi-open vs fully open file right onto our king!
                 shelterPenalty += (oppOnFile != 0ULL)
                                 ? (isKingFile ? 24 : 18)
                                 : (isKingFile ? 36 : 28);
             }
 
-            // Enemy pawn storm advancing onto our king flank
             if (oppOnFile & r3) {
-                shelterPenalty += 24; // Enemy pawn reached 6th/3rd rank right at our shield
+                shelterPenalty += 24;
             } else if (oppOnFile & r4) {
-                shelterPenalty += 14; // Enemy pawn on 5th/4th rank
+                shelterPenalty += 14;
             } else if (oppOnFile & r5) {
                 shelterPenalty += 6;
             }
         }
     }
 
-    // Scale shelter down modestly if enemy has no queen
     if (!enemyHasQueen) {
         shelterPenalty = (shelterPenalty * 4) / 7;
     }
 
-    // Direct king-zone attack danger & safe check squares (computed only when attackers engage)
     int attackPenalty = 0;
     if (themAtk.kingAtkCount >= 1) {
         const Bitboard kRing       = bb::king_ring(ksq);
@@ -559,8 +599,8 @@ int compute_endgame_scale(const Position& pos, int rawEgWhite) noexcept {
     const Color stronger = (rawEgWhite > 0) ? WHITE : BLACK;
     const Color weaker   = ~stronger;
 
-    const Bitboard strongPawns = pos.pieces(stronger, PAWN);
-    const Bitboard weakPawns   = pos.pieces(weaker,   PAWN);
+    const Bitboard strongPawns  = pos.pieces(stronger, PAWN);
+    const Bitboard weakPawns    = pos.pieces(weaker,   PAWN);
     const int      strongPCount = bb::popcount(strongPawns);
 
     const int npmStrong = bb::popcount(pos.pieces(stronger, KNIGHT)) * 300
@@ -572,81 +612,93 @@ int compute_endgame_scale(const Position& pos, int rawEgWhite) noexcept {
                         + bb::popcount(pos.pieces(weaker, ROOK))   * 500
                         + bb::popcount(pos.pieces(weaker, QUEEN))  * 950;
 
-    // 1. Stronger side has ZERO pawns
     if (strongPCount == 0) {
-        // K + minor vs anything cannot force mate
         if (npmStrong <= 330) return 0;
-        // K + 2 Knights vs bare King (or pawnsless) cannot force mate
         if (npmStrong == 600 && bb::popcount(pos.pieces(stronger, KNIGHT)) == 2 && weakPawns == 0ULL) {
             return 0;
         }
-        // Pawnless minor/rook edge <= ~minor piece (e.g. KR vs KB, KR vs KN, KBB vs KR)
         if (weakPawns == 0ULL && (npmStrong - npmWeak) <= 350) {
             return 14;
         }
     }
 
-    // 2. Wrong-colored Bishop + Rook-file pawn(s) vs bare King reaching corner
     if (npmWeak == 0 && weakPawns == 0ULL && npmStrong == 320 &&
         bb::popcount(pos.pieces(stronger, BISHOP)) == 1) {
         const bool onlyA = (strongPawns & ~bb::FILE_A) == 0ULL;
         const bool onlyH = (strongPawns & ~bb::FILE_H) == 0ULL;
         if (onlyA || onlyH) {
-            const Square promoSq = make_square(onlyA ? 0 : 7, stronger == WHITE ? 7 : 0);
+            const Square promoSq     = make_square(onlyA ? 0 : 7, stronger == WHITE ? 7 : 0);
             const Bitboard promoBit  = bb::square_bb(promoSq);
             const Bitboard bishopBit = pos.pieces(stronger, BISHOP);
-            const bool sameColor = ((promoBit & bb::DARK_SQUARES) != 0ULL)
-                                == ((bishopBit & bb::DARK_SQUARES) != 0ULL);
+            const bool sameColor     = ((promoBit & bb::DARK_SQUARES) != 0ULL)
+                                    == ((bishopBit & bb::DARK_SQUARES) != 0ULL);
             if (!sameColor && chebyshev_distance(pos.king_square(weaker), promoSq) <= 1) {
                 return 8;
             }
         }
     }
 
-    // 3. Opposite-Colored Bishops (OCB)
     if (bb::popcount(pos.pieces(WHITE, BISHOP)) == 1 &&
         bb::popcount(pos.pieces(BLACK, BISHOP)) == 1) {
         const Bitboard bishops = pos.pieces(BISHOP);
         const bool oppositeColors = (bishops & bb::DARK_SQUARES) != 0ULL
                                  && (bishops & bb::LIGHT_SQUARES) != 0ULL;
         if (oppositeColors) {
-            const int totalNp = pos.non_pawn_phase();
+            const int totalNp = pos.game_phase();
             if (totalNp == 2) {
-                // Pure opposite-colored bishops + pawns (notorious drawishness)
                 return (strongPCount <= 2) ? 44 : 64;
             }
             if (totalNp <= 6 && npmStrong == npmWeak) {
-                // Symmetric OCB + Rooks/Minors (e.g. KRB vs KRB)
                 return 96;
             }
         }
     }
 
-    // 4. Single remaining pawn for stronger side in simplified minor/rook endgames
-    if (strongPCount == 1 && pos.non_pawn_phase() <= 4 && npmStrong <= npmWeak + 220) {
+    if (strongPCount == 1 && pos.game_phase() <= 4 && npmStrong <= npmWeak + 220) {
         return 96;
     }
 
     return SCALE_NORMAL;
 }
 
+// Bare-king mop-up bonus (e.g. KQ/KR/KBB vs bare K): drives enemy king to edge & closes own king
+Score eval_mop_up(const Position& pos) noexcept {
+    const bool blackBare = (pos.pieces(BLACK) == pos.pieces(BLACK, KING));
+    const bool whiteBare = (pos.pieces(WHITE) == pos.pieces(WHITE, KING));
+    if (!blackBare && !whiteBare) return Score{};
+
+    const Square wk = pos.king_square(WHITE);
+    const Square bk = pos.king_square(BLACK);
+
+    if (blackBare && pos.non_pawn_phase(WHITE) >= 2) {
+        const int bonus = center_distance(bk) * 14 + (7 - chebyshev_distance(wk, bk)) * 7;
+        return Score{0, bonus};
+    }
+    if (whiteBare && pos.non_pawn_phase(BLACK) >= 2) {
+        const int bonus = center_distance(wk) * 14 + (7 - chebyshev_distance(wk, bk)) * 7;
+        return Score{0, -bonus};
+    }
+    return Score{};
+}
+
 template<bool DoTrace>
 EvalTrace eval_core(const Position& pos) noexcept {
     EvalTrace tr{};
 
-    const Bitboard occ      = pos.occupied();
-    const Bitboard wPawns   = pos.pieces(WHITE, PAWN);
-    const Bitboard bPawns   = pos.pieces(BLACK, PAWN);
-    const Bitboard wKingZone = bb::king_ring(pos.king_square(WHITE));
-    const Bitboard bKingZone = bb::king_ring(pos.king_square(BLACK));
+    const Bitboard occ       = pos.occupied();
+    const Bitboard wPawns    = pos.pieces(WHITE, PAWN);
+    const Bitboard bPawns    = pos.pieces(BLACK, PAWN);
+    const Square   wkSq      = pos.king_square(WHITE);
+    const Square   bkSq      = pos.king_square(BLACK);
+    const Bitboard wKingZone = bb::king_ring(wkSq);
+    const Bitboard bKingZone = bb::king_ring(bkSq);
 
     std::array<SideAttacks, COLOR_NB> atk{};
 
-    // Initialize pawn and king attack bitboards (including double attacks)
     {
         const Bitboard wpe = bb::shift_ne(wPawns);
         const Bitboard wpw = bb::shift_nw(wPawns);
-        const Bitboard wk  = bb::king_attacks(pos.king_square(WHITE));
+        const Bitboard wk  = bb::king_attacks(wkSq);
         atk[WHITE].byType[PAWN] = wpe | wpw;
         atk[WHITE].byType[KING] = wk;
         atk[WHITE].dbl          = (wpe & wpw) | ((wpe | wpw) & wk);
@@ -654,16 +706,37 @@ EvalTrace eval_core(const Position& pos) noexcept {
 
         const Bitboard bpe = bb::shift_se(bPawns);
         const Bitboard bpw = bb::shift_sw(bPawns);
-        const Bitboard bk  = bb::king_attacks(pos.king_square(BLACK));
+        const Bitboard bk  = bb::king_attacks(bkSq);
         atk[BLACK].byType[PAWN] = bpe | bpw;
         atk[BLACK].byType[KING] = bk;
         atk[BLACK].dbl          = (bpe & bpw) | ((bpe | bpw) & bk);
         atk[BLACK].all          = (bpe | bpw) | bk;
     }
 
-    int phase = 0;
+    // Fast path: Material + PeSTO PST + Phase are already tracked incrementally in Position!
+    if constexpr (DoTrace) {
+        for (int c = 0; c < COLOR_NB; ++c) {
+            const int sign = (c == WHITE) ? 1 : -1;
+            for (int ptIdx = PAWN; ptIdx <= KING; ++ptIdx) {
+                const auto pu = static_cast<std::size_t>(ptIdx);
+                Bitboard b = pos.pieces(static_cast<Color>(c), static_cast<PieceType>(ptIdx));
+                const int cnt = bb::popcount(b);
+                tr.material.mg += sign * cnt * MG_VALUE[pu];
+                tr.material.eg += sign * cnt * EG_VALUE[pu];
+                const Pst& mgTbl = *MG_PST[pu];
+                const Pst& egTbl = *EG_PST[pu];
+                while (b) {
+                    const Square sq = bb::pop_lsb(b);
+                    const auto pstIdx = static_cast<std::size_t>(
+                        c == WHITE ? flip_rank(sq) : sq);
+                    tr.pst.mg += sign * mgTbl[pstIdx];
+                    tr.pst.eg += sign * egTbl[pstIdx];
+                }
+            }
+        }
+    }
 
-    auto score_side = [&](Color c) noexcept {
+    auto score_pieces = [&](Color c) noexcept {
         const int sign             = (c == WHITE) ? 1 : -1;
         const Color them           = ~c;
         const Bitboard ownPieces   = pos.pieces(c);
@@ -677,94 +750,121 @@ EvalTrace eval_core(const Position& pos) noexcept {
         const Bitboard seventhRank = (c == WHITE) ? bb::RANK_7 : bb::RANK_2;
         SideAttacks&   sa          = atk[c];
 
-        Score mat{}, pst{}, outposts{}, mob{}, rookBonus{};
+        Score outposts{}, mob{}, rookBonus{};
 
-        for (int ptIdx = PAWN; ptIdx <= KING; ++ptIdx) {
-            const auto pt = static_cast<PieceType>(ptIdx);
-            const auto pu = static_cast<std::size_t>(ptIdx);
-            Bitboard b = pos.pieces(c, pt);
-            if (!b) continue;
+        // Knights
+        Bitboard knights = pos.pieces(c, KNIGHT);
+        while (knights) {
+            const Square sq = bb::pop_lsb(knights);
+            const Bitboard rawAtk = bb::knight_attacks(sq);
+            sa.dbl            |= (sa.all & rawAtk);
+            sa.all            |= rawAtk;
+            sa.byType[KNIGHT] |= rawAtk;
 
-            const int cnt = bb::popcount(b);
-            phase += cnt * PHASE_INC[pu];
-            mat.mg += cnt * MG_VALUE[pu];
-            mat.eg += cnt * EG_VALUE[pu];
+            mob += KNIGHT_MOB[static_cast<std::size_t>(bb::popcount(rawAtk & mobilityOk))];
 
-            if (pt == BISHOP && cnt >= 2) {
-                tr.bishopPair += BISHOP_PAIR_BONUS * sign;
-            }
-
-            const Pst& mgTbl = *MG_PST[pu];
-            const Pst& egTbl = *EG_PST[pu];
-
-            while (b) {
-                const Square sq = bb::pop_lsb(b);
-                const auto pstIdx = static_cast<std::size_t>(
-                    c == WHITE ? flip_rank(sq) : sq);
-                pst.mg += mgTbl[pstIdx];
-                pst.eg += egTbl[pstIdx];
-
-                if (pt >= KNIGHT && pt <= QUEEN) {
-                    const Bitboard rawAtk  = bb::attacks_bb(pt, sq, occ);
-                    const Bitboard mobAtk  = (pt == ROOK)
-                                           ? bb::rook_attacks(sq, occRookXray)
-                                           : rawAtk;
-
-                    sa.dbl         |= (sa.all & rawAtk);
-                    sa.all         |= rawAtk;
-                    sa.byType[pu]  |= rawAtk;
-
-                    const int safe = bb::popcount(mobAtk & mobilityOk);
-                    mob += MOB_WEIGHT[pu] * (safe - MOB_CENTER[pu]);
-
-                    // Knight & Bishop outposts on relative ranks 4..6 free of enemy adjacent pawns
-                    if (pt == KNIGHT || pt == BISHOP) {
-                        const int rRank = relative_rank(c, sq);
-                        if (rRank >= 3 && rRank <= 5) {
-                            const Bitboard enemyAdjAhead =
-                                (bb::passed_mask(c, sq) & ~bb::file_bb(sq)) & enemyPawns;
-                            if (enemyAdjAhead == 0ULL) {
-                                if (bb::square_bb(sq) & ownPawnAtk) {
-                                    outposts += (pt == KNIGHT)
-                                              ? KNIGHT_OUTPOST_DEF
-                                              : BISHOP_OUTPOST_DEF;
-                                } else if (pt == KNIGHT && file_of(sq) >= 2 && file_of(sq) <= 5) {
-                                    outposts += KNIGHT_OUTPOST_UNDEF;
-                                }
-                            }
-                        }
-                    }
-
-                    const Bitboard kzHits = mobAtk & enemyKZone;
-                    if (kzHits) {
-                        ++sa.kingAtkCount;
-                        sa.kingAtkUnits += KING_ATK_WEIGHT[pu] * bb::popcount(kzHits);
-                    }
-
-                    if (pt == ROOK) {
-                        const Bitboard fm = bb::file_bb(sq);
-                        if ((ownPawns & fm) == 0ULL) {
-                            rookBonus += ((enemyPawns & fm) == 0ULL)
-                                       ? ROOK_OPEN_FILE
-                                       : ROOK_SEMI_OPEN;
-                        }
-                        if (bb::square_bb(sq) & seventhRank) {
-                            rookBonus += ROOK_ON_SEVENTH;
-                        }
+            const int rRank = relative_rank(c, sq);
+            if (rRank >= 3 && rRank <= 5) {
+                const Bitboard enemyAdjAhead =
+                    (bb::passed_mask(c, sq) & ~bb::file_bb(sq)) & enemyPawns;
+                if (enemyAdjAhead == 0ULL) {
+                    if (bb::square_bb(sq) & ownPawnAtk) {
+                        outposts += KNIGHT_OUTPOST_DEF;
+                    } else if (file_of(sq) >= 2 && file_of(sq) <= 5) {
+                        outposts += KNIGHT_OUTPOST_UNDEF;
                     }
                 }
             }
+
+            const Bitboard kzHits = rawAtk & enemyKZone;
+            if (kzHits) {
+                ++sa.kingAtkCount;
+                sa.kingAtkUnits += KING_ATK_WEIGHT[KNIGHT] * bb::popcount(kzHits);
+            }
         }
 
-        tr.material += mat * sign;
-        tr.pst      += pst * sign;
+        // Bishops
+        Bitboard bishops = pos.pieces(c, BISHOP);
+        if (bb::more_than_one(bishops)) {
+            tr.bishopPair += BISHOP_PAIR_BONUS * sign;
+        }
+        while (bishops) {
+            const Square sq = bb::pop_lsb(bishops);
+            const Bitboard rawAtk = bb::bishop_attacks(sq, occ);
+            sa.dbl            |= (sa.all & rawAtk);
+            sa.all            |= rawAtk;
+            sa.byType[BISHOP] |= rawAtk;
+
+            mob += BISHOP_MOB[static_cast<std::size_t>(bb::popcount(rawAtk & mobilityOk))];
+
+            const int rRank = relative_rank(c, sq);
+            if (rRank >= 3 && rRank <= 5 && (bb::square_bb(sq) & ownPawnAtk)) {
+                const Bitboard enemyAdjAhead =
+                    (bb::passed_mask(c, sq) & ~bb::file_bb(sq)) & enemyPawns;
+                if (enemyAdjAhead == 0ULL) {
+                    outposts += BISHOP_OUTPOST_DEF;
+                }
+            }
+
+            const Bitboard kzHits = rawAtk & enemyKZone;
+            if (kzHits) {
+                ++sa.kingAtkCount;
+                sa.kingAtkUnits += KING_ATK_WEIGHT[BISHOP] * bb::popcount(kzHits);
+            }
+        }
+
+        // Rooks
+        Bitboard rooks = pos.pieces(c, ROOK);
+        while (rooks) {
+            const Square sq = bb::pop_lsb(rooks);
+            const Bitboard rawAtk = bb::rook_attacks(sq, occ);
+            const Bitboard mobAtk = bb::rook_attacks(sq, occRookXray);
+            sa.dbl          |= (sa.all & rawAtk);
+            sa.all          |= rawAtk;
+            sa.byType[ROOK] |= rawAtk;
+
+            mob += ROOK_MOB[static_cast<std::size_t>(bb::popcount(mobAtk & mobilityOk))];
+
+            const Bitboard fm = bb::file_bb(sq);
+            if ((ownPawns & fm) == 0ULL) {
+                rookBonus += ((enemyPawns & fm) == 0ULL) ? ROOK_OPEN_FILE : ROOK_SEMI_OPEN;
+            }
+            if (bb::square_bb(sq) & seventhRank) {
+                rookBonus += ROOK_ON_SEVENTH;
+            }
+
+            const Bitboard kzHits = mobAtk & enemyKZone;
+            if (kzHits) {
+                ++sa.kingAtkCount;
+                sa.kingAtkUnits += KING_ATK_WEIGHT[ROOK] * bb::popcount(kzHits);
+            }
+        }
+
+        // Queens
+        Bitboard queens = pos.pieces(c, QUEEN);
+        while (queens) {
+            const Square sq = bb::pop_lsb(queens);
+            const Bitboard rawAtk = bb::queen_attacks(sq, occ);
+            sa.dbl           |= (sa.all & rawAtk);
+            sa.all           |= rawAtk;
+            sa.byType[QUEEN] |= rawAtk;
+
+            mob += QUEEN_MOB[static_cast<std::size_t>(bb::popcount(rawAtk & mobilityOk))];
+
+            const Bitboard kzHits = rawAtk & enemyKZone;
+            if (kzHits) {
+                ++sa.kingAtkCount;
+                sa.kingAtkUnits += KING_ATK_WEIGHT[QUEEN] * bb::popcount(kzHits);
+            }
+        }
+
         tr.outposts += outposts * sign;
         tr.mobility += mob * sign;
         tr.rooks    += rookBonus * sign;
     };
 
-    score_side(WHITE);
-    score_side(BLACK);
+    score_pieces(WHITE);
+    score_pieces(BLACK);
 
     // Cached static pawn structure + live dynamic passed-pawn evaluation
     const PawnEntry& pe = probe_pawns(pos);
@@ -776,34 +876,44 @@ EvalTrace eval_core(const Position& pos) noexcept {
     tr.threats = eval_threats_side<WHITE>(pos, atk[WHITE], atk[BLACK])
                - eval_threats_side<BLACK>(pos, atk[BLACK], atk[WHITE]);
 
-    // Defensive king safety (shelter deficit, storm, safe checks, quadratic danger)
+    // Defensive king safety
     tr.kingSafety = eval_king_safety_side<WHITE>(pos, atk[WHITE], atk[BLACK])
                   - eval_king_safety_side<BLACK>(pos, atk[BLACK], atk[WHITE]);
+
+    // Bare-king endgame mop-up
+    tr.mopUp = eval_mop_up(pos);
 
     // Tempo bonus for side to move
     tr.tempo = (pos.side_to_move() == WHITE) ? TEMPO_BONUS : -TEMPO_BONUS;
 
-    // Combine MG/EG totals and apply endgame draw scaling
-    const Score total = tr.material + tr.pst + tr.pawns + tr.passed + tr.bishopPair
+    // Combine incremental Material+PST with dynamic terms and apply endgame draw scaling
+    const Score total = pos.psqt_score() + tr.pawns + tr.passed + tr.bishopPair
                       + tr.outposts + tr.mobility + tr.rooks + tr.threats
-                      + tr.kingSafety + tr.tempo;
+                      + tr.kingSafety + tr.mopUp + tr.tempo;
 
-    const int mgPhase  = std::min(phase, MAX_PHASE);
+    const int mgPhase  = std::min(pos.game_phase(), MAX_PHASE);
     const int egPhase  = MAX_PHASE - mgPhase;
     const int scale    = compute_endgame_scale(pos, total.eg);
     const int scaledEg = (total.eg * scale) / SCALE_NORMAL;
-    const Value blended = (total.mg * mgPhase + scaledEg * egPhase) / MAX_PHASE;
+    Value blended      = (total.mg * mgPhase + scaledEg * egPhase) / MAX_PHASE;
+
+    // Smooth 50-move rule drawishness decay (discourages shuffling when ahead, aids fortress defense)
+    const int hmc = pos.halfmove_clock();
+    if (hmc >= 12) {
+        blended = (blended * (200 - std::min(hmc, 100))) / 200;
+    }
 
     tr.phase      = mgPhase;
     tr.scale      = scale;
     tr.totalWhite = blended;
     tr.totalStm   = (pos.side_to_move() == WHITE) ? blended : -blended;
 
-    (void)DoTrace;
     return tr;
 }
 
 } // namespace
+
+const std::array<std::array<Score, SQUARE_NB>, PIECE_NB> PSQT_TABLE = make_psqt_table();
 
 void clear_pawn_cache() noexcept {
     for (auto& slot : tl_pawnTable) {
@@ -874,9 +984,10 @@ std::string format_trace(const Position& pos) {
     };
 
     os << "Muon Evaluation Trace (White perspective, centipawns)\n";
-    os << "  Backend: " << (using_nnue() ? eval_file_path() : "Classical Tapered v1.1 (PawnHash + KingSafety + Scale)")
+    os << "  Backend: " << (using_nnue() ? eval_file_path() : "Classical Tapered v1.2 (Incremental PSQT + NonLinearMob + Scale)")
        << "\n  Phase: " << t.phase << "/" << MAX_PHASE
-       << "  |  EG Scale: " << t.scale << "/" << SCALE_NORMAL << "\n";
+       << "  |  EG Scale: " << t.scale << "/" << SCALE_NORMAL
+       << "  |  HMC: " << pos.halfmove_clock() << "/100\n";
     os << "  Term                 MG      EG   Tapered\n";
     os << "  -----------------------------------------\n";
     row("Material",     t.material);
@@ -889,6 +1000,7 @@ std::string format_trace(const Position& pos) {
     row("Rook Files",   t.rooks);
     row("Threats",      t.threats);
     row("King Safety",  t.kingSafety);
+    row("Mop-Up",       t.mopUp);
     row("Tempo",        t.tempo);
     os << "  -----------------------------------------\n";
     os << "  Total (White): " << std::showpos << t.totalWhite << " cp"

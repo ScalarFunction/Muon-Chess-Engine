@@ -1,4 +1,5 @@
 #include "position.hpp"
+#include "eval.hpp"
 #include "movegen.hpp"
 #include "zobrist.hpp"
 
@@ -89,6 +90,11 @@ void Position::clear() noexcept {
     pliesFromNull_ = 0;
     key_ = 0ULL;
     pawnKey_ = 0ULL;
+    nonPawnKey_[WHITE] = 0ULL;
+    nonPawnKey_[BLACK] = 0ULL;
+    minorKey_ = 0ULL;
+    psqt_ = Score{};
+    phase_ = 0;
     history_.clear();
 }
 
@@ -96,13 +102,25 @@ void Position::put_piece(Piece pc, Square s) noexcept {
     const Bitboard b = bb::square_bb(s);
     const Color c = color_of(pc);
     const PieceType pt = type_of(pc);
-    board_[static_cast<std::size_t>(s)] = pc;
+    const auto pci = static_cast<std::size_t>(pc);
+    const auto sqi = static_cast<std::size_t>(s);
+    const auto pti = static_cast<std::size_t>(pt);
+    board_[sqi] = pc;
     byType_[NO_PIECE_TYPE] |= b;
-    byType_[static_cast<std::size_t>(pt)] |= b;
+    byType_[pti] |= b;
     byColor_[static_cast<std::size_t>(c)] |= b;
-    const Key zk = zobrist::psq[static_cast<std::size_t>(pc)][static_cast<std::size_t>(s)];
+    const Key zk = zobrist::psq[pci][sqi];
     key_ ^= zk;
-    if (pt == PAWN) pawnKey_ ^= zk;
+    if (pt == PAWN) {
+        pawnKey_ ^= zk;
+    } else {
+        nonPawnKey_[static_cast<std::size_t>(c)] ^= zk;
+        if (pt == KNIGHT || pt == BISHOP || pt == KING) {
+            minorKey_ ^= zk;
+        }
+    }
+    psqt_  += eval::PSQT_TABLE[pci][sqi];
+    phase_ += eval::PHASE_INC[pti];
 }
 
 void Position::remove_piece(Square s) noexcept {
@@ -111,13 +129,25 @@ void Position::remove_piece(Square s) noexcept {
     const Bitboard b = bb::square_bb(s);
     const Color c = color_of(pc);
     const PieceType pt = type_of(pc);
-    board_[static_cast<std::size_t>(s)] = NO_PIECE;
+    const auto pci = static_cast<std::size_t>(pc);
+    const auto sqi = static_cast<std::size_t>(s);
+    const auto pti = static_cast<std::size_t>(pt);
+    board_[sqi] = NO_PIECE;
     byType_[NO_PIECE_TYPE] ^= b;
-    byType_[static_cast<std::size_t>(pt)] ^= b;
+    byType_[pti] ^= b;
     byColor_[static_cast<std::size_t>(c)] ^= b;
-    const Key zk = zobrist::psq[static_cast<std::size_t>(pc)][static_cast<std::size_t>(s)];
+    const Key zk = zobrist::psq[pci][sqi];
     key_ ^= zk;
-    if (pt == PAWN) pawnKey_ ^= zk;
+    if (pt == PAWN) {
+        pawnKey_ ^= zk;
+    } else {
+        nonPawnKey_[static_cast<std::size_t>(c)] ^= zk;
+        if (pt == KNIGHT || pt == BISHOP || pt == KING) {
+            minorKey_ ^= zk;
+        }
+    }
+    psqt_  -= eval::PSQT_TABLE[pci][sqi];
+    phase_ -= eval::PHASE_INC[pti];
 }
 
 void Position::move_piece(Square from, Square to) noexcept {
@@ -126,16 +156,25 @@ void Position::move_piece(Square from, Square to) noexcept {
     const Bitboard fromTo = bb::square_bb(from) | bb::square_bb(to);
     const Color c = color_of(pc);
     const PieceType pt = type_of(pc);
-    board_[static_cast<std::size_t>(from)] = NO_PIECE;
-    board_[static_cast<std::size_t>(to)] = pc;
+    const auto pci = static_cast<std::size_t>(pc);
+    const auto fi  = static_cast<std::size_t>(from);
+    const auto ti  = static_cast<std::size_t>(to);
+    board_[fi] = NO_PIECE;
+    board_[ti] = pc;
     byType_[NO_PIECE_TYPE] ^= fromTo;
     byType_[static_cast<std::size_t>(pt)] ^= fromTo;
     byColor_[static_cast<std::size_t>(c)] ^= fromTo;
-    const auto pci = static_cast<std::size_t>(pc);
-    const Key delta = zobrist::psq[pci][static_cast<std::size_t>(from)]
-                    ^ zobrist::psq[pci][static_cast<std::size_t>(to)];
+    const Key delta = zobrist::psq[pci][fi] ^ zobrist::psq[pci][ti];
     key_ ^= delta;
-    if (pt == PAWN) pawnKey_ ^= delta;
+    if (pt == PAWN) {
+        pawnKey_ ^= delta;
+    } else {
+        nonPawnKey_[static_cast<std::size_t>(c)] ^= delta;
+        if (pt == KNIGHT || pt == BISHOP || pt == KING) {
+            minorKey_ ^= delta;
+        }
+    }
+    psqt_ += eval::PSQT_TABLE[pci][ti] - eval::PSQT_TABLE[pci][fi];
 }
 
 bool Position::set_fen(std::string_view fen) noexcept {
@@ -416,6 +455,95 @@ bool Position::gives_check(Move m) const noexcept {
     return false;
 }
 
+bool Position::is_pseudo_legal(Move m) const noexcept {
+    if (m == MOVE_NONE) return false;
+
+    const Square   from   = move_from(m);
+    const Square   to     = move_to(m);
+    const MoveFlag flag   = move_flag(m);
+    const Color    us     = stm_;
+    const Color    them   = ~us;
+    const Piece    moved  = board_[static_cast<std::size_t>(from)];
+
+    if (moved == NO_PIECE || color_of(moved) != us) return false;
+
+    const PieceType pt     = type_of(moved);
+    const Piece     target = board_[static_cast<std::size_t>(to)];
+    const Bitboard  occ    = occupied();
+
+    if (flag == MF_EN_PASSANT) {
+        if (pt != PAWN || to != epSquare_ || target != NO_PIECE) return false;
+        if ((bb::pawn_attacks(them, to) & bb::square_bb(from)) == 0ULL) return false;
+        const Square capSq = static_cast<Square>(static_cast<int>(to) - pawn_push(us));
+        return board_[static_cast<std::size_t>(capSq)] == make_piece(them, PAWN);
+    }
+
+    if (flag == MF_CASTLE_K) {
+        if (pt != KING) return false;
+        if (us == WHITE) {
+            return from == SQ_E1 && to == SQ_G1 && (castling_ & WHITE_OO) != 0
+                && !(occ & (bb::square_bb(SQ_F1) | bb::square_bb(SQ_G1)))
+                && !is_square_attacked(SQ_E1, BLACK, occ)
+                && !is_square_attacked(SQ_F1, BLACK, occ)
+                && !is_square_attacked(SQ_G1, BLACK, occ);
+        }
+        return from == SQ_E8 && to == SQ_G8 && (castling_ & BLACK_OO) != 0
+            && !(occ & (bb::square_bb(SQ_F8) | bb::square_bb(SQ_G8)))
+            && !is_square_attacked(SQ_E8, WHITE, occ)
+            && !is_square_attacked(SQ_F8, WHITE, occ)
+            && !is_square_attacked(SQ_G8, WHITE, occ);
+    }
+
+    if (flag == MF_CASTLE_Q) {
+        if (pt != KING) return false;
+        if (us == WHITE) {
+            return from == SQ_E1 && to == SQ_C1 && (castling_ & WHITE_OOO) != 0
+                && !(occ & (bb::square_bb(SQ_B1) | bb::square_bb(SQ_C1) | bb::square_bb(SQ_D1)))
+                && !is_square_attacked(SQ_E1, BLACK, occ)
+                && !is_square_attacked(SQ_D1, BLACK, occ)
+                && !is_square_attacked(SQ_C1, BLACK, occ);
+        }
+        return from == SQ_E8 && to == SQ_C8 && (castling_ & BLACK_OOO) != 0
+            && !(occ & (bb::square_bb(SQ_B8) | bb::square_bb(SQ_C8) | bb::square_bb(SQ_D8)))
+            && !is_square_attacked(SQ_E8, WHITE, occ)
+            && !is_square_attacked(SQ_D8, WHITE, occ)
+            && !is_square_attacked(SQ_C8, WHITE, occ);
+    }
+
+    if (is_capture(m)) {
+        if (target == NO_PIECE || color_of(target) != them || type_of(target) == KING) return false;
+    } else {
+        if (target != NO_PIECE) return false;
+    }
+
+    if (pt == PAWN) {
+        const int promoRank = (us == WHITE) ? 6 : 1;
+        const int startRank = (us == WHITE) ? 1 : 6;
+        const int push      = pawn_push(us);
+
+        if (is_promotion(m)) {
+            if (rank_of(from) != promoRank) return false;
+        } else {
+            if (rank_of(from) == promoRank) return false;
+        }
+
+        if (is_capture(m)) {
+            return (bb::pawn_attacks(us, from) & bb::square_bb(to)) != 0ULL;
+        }
+        if (flag == MF_DOUBLE_PUSH) {
+            if (rank_of(from) != startRank) return false;
+            const int mid = static_cast<int>(from) + push;
+            return static_cast<int>(to) == mid + push
+                && board_[static_cast<std::size_t>(mid)] == NO_PIECE;
+        }
+        return static_cast<int>(to) == static_cast<int>(from) + push;
+    }
+
+    // Non-pawn piece: only standard quiet or capture flags are valid
+    if (flag != MF_QUIET && flag != MF_CAPTURE) return false;
+    return (bb::attacks_bb(pt, from, occ) & bb::square_bb(to)) != 0ULL;
+}
+
 bool Position::make_move(Move m, UndoInfo& undo) noexcept {
     const Square from = move_from(m);
     const Square to   = move_to(m);
@@ -426,13 +554,18 @@ bool Position::make_move(Move m, UndoInfo& undo) noexcept {
     assert(moved != NO_PIECE && color_of(moved) == us);
 
     // Save irreversible state
-    undo.key           = key_;
-    undo.pawnKey       = pawnKey_;
-    undo.captured      = NO_PIECE;
-    undo.epSquare      = epSquare_;
-    undo.castling      = castling_;
-    undo.halfmoveClock = halfmoveClock_;
-    undo.pliesFromNull = pliesFromNull_;
+    undo.key               = key_;
+    undo.pawnKey           = pawnKey_;
+    undo.nonPawnKey[WHITE] = nonPawnKey_[WHITE];
+    undo.nonPawnKey[BLACK] = nonPawnKey_[BLACK];
+    undo.minorKey          = minorKey_;
+    undo.psqt              = psqt_;
+    undo.phase             = phase_;
+    undo.captured          = NO_PIECE;
+    undo.epSquare          = epSquare_;
+    undo.castling          = castling_;
+    undo.halfmoveClock     = halfmoveClock_;
+    undo.pliesFromNull     = pliesFromNull_;
 
     // Push pre-move hash into repetition stack
     history_.push_back(key_);
@@ -554,12 +687,17 @@ void Position::unmake_move(Move m, const UndoInfo& undo) noexcept {
     }
 
     // Restore exact saved irreversible metadata & hashes
-    epSquare_      = undo.epSquare;
-    castling_      = undo.castling;
-    halfmoveClock_ = undo.halfmoveClock;
-    pliesFromNull_ = undo.pliesFromNull;
-    key_           = undo.key;
-    pawnKey_       = undo.pawnKey;
+    epSquare_          = undo.epSquare;
+    castling_          = undo.castling;
+    halfmoveClock_     = undo.halfmoveClock;
+    pliesFromNull_     = undo.pliesFromNull;
+    key_               = undo.key;
+    pawnKey_           = undo.pawnKey;
+    nonPawnKey_[WHITE] = undo.nonPawnKey[WHITE];
+    nonPawnKey_[BLACK] = undo.nonPawnKey[BLACK];
+    minorKey_          = undo.minorKey;
+    psqt_              = undo.psqt;
+    phase_             = undo.phase;
     history_.pop_back();
 }
 
@@ -744,15 +882,32 @@ bool Position::verify_integrity() const noexcept {
     }
     if (combined != byType_[NO_PIECE_TYPE]) return false;
 
+    Key npk[COLOR_NB]{0ULL, 0ULL};
+    Key mk = 0ULL;
+    Score ps{};
+    int ph = 0;
     for (int s = 0; s < SQUARE_NB; ++s) {
         const Piece pc = board_[static_cast<std::size_t>(s)];
         const Bitboard b = bb::square_bb(static_cast<Square>(s));
         if (pc == NO_PIECE) {
             if (byType_[NO_PIECE_TYPE] & b) return false;
         } else {
-            if (!(pieces(color_of(pc), type_of(pc)) & b)) return false;
+            const Color c = color_of(pc);
+            const PieceType pt = type_of(pc);
+            if (!(pieces(c, pt) & b)) return false;
+            const Key zk = zobrist::psq[static_cast<std::size_t>(pc)][static_cast<std::size_t>(s)];
+            if (pt != PAWN) {
+                npk[static_cast<std::size_t>(c)] ^= zk;
+                if (pt == KNIGHT || pt == BISHOP || pt == KING) mk ^= zk;
+            }
+            ps += eval::PSQT_TABLE[static_cast<std::size_t>(pc)][static_cast<std::size_t>(s)];
+            ph += eval::PHASE_INC[static_cast<std::size_t>(pt)];
         }
     }
+    if (nonPawnKey_[WHITE] != npk[WHITE] || nonPawnKey_[BLACK] != npk[BLACK]) return false;
+    if (minorKey_ != mk) return false;
+    if (psqt_.mg != ps.mg || psqt_.eg != ps.eg) return false;
+    if (phase_ != ph) return false;
     return true;
 }
 

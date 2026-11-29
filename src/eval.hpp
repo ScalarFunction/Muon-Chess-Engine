@@ -13,8 +13,15 @@ inline constexpr std::array<int, PIECE_TYPE_NB> SEE_VALUE = {
     0, 100, 320, 330, 500, 900, 20000
 };
 
-inline constexpr int MAX_PHASE  = 24;
+// Game phase increments per piece (sum at startpos = 4*1 + 4*1 + 4*2 + 2*4 = 24)
+inline constexpr std::array<int, PIECE_TYPE_NB> PHASE_INC = {0, 0, 1, 1, 2, 4, 0};
+
+inline constexpr int MAX_PHASE    = 24;
 inline constexpr int SCALE_NORMAL = 128;
+
+// Pre-summed White-perspective Material + PeSTO PST table for O(1) incremental updates in Position
+// (positive for White pieces, negative for Black pieces).
+extern const std::array<std::array<Score, SQUARE_NB>, PIECE_NB> PSQT_TABLE;
 
 // Per-term diagnostic trace (all Score terms from White's perspective before final STM flip)
 struct EvalTrace {
@@ -28,6 +35,7 @@ struct EvalTrace {
     Score rooks{};
     Score threats{};
     Score kingSafety{};
+    Score mopUp{};
     Score tempo{};
     int   phase      = 0;
     int   scale      = SCALE_NORMAL; // Endgame scale factor out of 128
