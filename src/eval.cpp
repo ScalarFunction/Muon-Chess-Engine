@@ -200,7 +200,13 @@ constexpr Score KNIGHT_OUTPOST_UNDEF  {  9,   5};
 constexpr Score BISHOP_OUTPOST_DEF    { 16,  10};
 constexpr Score ROOK_OPEN_FILE        { 24,  11};
 constexpr Score ROOK_SEMI_OPEN        { 12,   6};
-constexpr Score ROOK_ON_SEVENTH       { 18,  24};
+// A rook on the seventh (the enemy's second) rank is the single most valuable
+// positional asset in R+P endings: it attacks the whole enemy camp, strands the
+// enemy king on its back rank and harvests pawns. It must outweigh a pawn.
+constexpr Score ROOK_ON_SEVENTH       { 27,  44};
+// ... and when the enemy king is already fenced in on its last rank the rook is
+// close to winning outright, so the gradient has to be steeper still.
+constexpr Score ROOK_SEVENTH_FENCED   { 16,  30};
 constexpr Score TEMPO_BONUS           { 14,   8};
 
 // Connected / phalanx pawn bonus by relative rank (0..7)
@@ -228,7 +234,10 @@ constexpr Score THREAT_PAWN_ON_MAJOR  {42,  32};
 constexpr Score THREAT_PAWN_PUSH      {12,   8};
 constexpr Score THREAT_MINOR_ON_MAJOR {24,  18};
 constexpr Score THREAT_ROOK_ON_QUEEN  {28,  20};
-constexpr Score THREAT_HANGING_PIECE  {22,  18};
+// Hanging pieces are weighted by their worth, and are counted only where no more
+// specific threat already claimed that square (see eval_threats_side).
+constexpr Score THREAT_HANGING_MINOR  { 16,  14};
+constexpr Score THREAT_HANGING_MAJOR  { 36,  28};
 
 // Concave non-linear mobility tables: match Muon 1.1 slope in the mid-range while
 // strongly penalizing trapped (0-1 square) pieces and tapering diminishing returns.
@@ -447,10 +456,18 @@ Score eval_threats_side(const Position& pos,
 
     Score s{};
 
+    // `credited` records squares whose threat has already been banked, so that the
+    // coarser minor-on-major / hanging terms below cannot pile a second bonus onto
+    // the same piece. Pawn threats are the sharpest, so they claim first.
+    Bitboard credited = 0ULL;
+
     const Bitboard pawnAtk = usAtk.byType[PAWN];
     if (pawnAtk & themPieces) {
-        s += THREAT_PAWN_ON_MINOR * bb::popcount(pawnAtk & themMinors);
-        s += THREAT_PAWN_ON_MAJOR * bb::popcount(pawnAtk & themMajors);
+        const Bitboard onMinor = pawnAtk & themMinors;
+        const Bitboard onMajor = pawnAtk & themMajors;
+        s += THREAT_PAWN_ON_MINOR * bb::popcount(onMinor);
+        s += THREAT_PAWN_ON_MAJOR * bb::popcount(onMajor);
+        credited = onMinor | onMajor;
     }
 
     const Bitboard safePushSq = ((Us == WHITE) ? bb::shift_north(ownPawns) : bb::shift_south(ownPawns))
@@ -463,17 +480,22 @@ Score eval_threats_side(const Position& pos,
     }
 
     const Bitboard minorAtk = usAtk.byType[KNIGHT] | usAtk.byType[BISHOP];
-    if (minorAtk & themMajors) {
-        s += THREAT_MINOR_ON_MAJOR * bb::popcount(minorAtk & themMajors);
+    const Bitboard minorOnMajor = minorAtk & themMajors & ~credited;
+    if (minorOnMajor) {
+        s += THREAT_MINOR_ON_MAJOR * bb::popcount(minorOnMajor);
+        credited |= minorOnMajor;
     }
 
-    if (usAtk.byType[ROOK] & themQueens) {
-        s += THREAT_ROOK_ON_QUEEN * bb::popcount(usAtk.byType[ROOK] & themQueens);
+    const Bitboard rookOnQueen = usAtk.byType[ROOK] & themQueens & ~credited;
+    if (rookOnQueen) {
+        s += THREAT_ROOK_ON_QUEEN * bb::popcount(rookOnQueen);
+        credited |= rookOnQueen;
     }
 
-    const Bitboard hanging = themPieces & usAtk.all & ~themAtk.all;
+    const Bitboard hanging = themPieces & usAtk.all & ~themAtk.all & ~credited;
     if (hanging) {
-        s += THREAT_HANGING_PIECE * bb::popcount(hanging);
+        s += THREAT_HANGING_MINOR * bb::popcount(hanging & themMinors);
+        s += THREAT_HANGING_MAJOR * bb::popcount(hanging & themMajors);
     }
 
     return s;
@@ -488,9 +510,15 @@ Score eval_king_safety_side(const Position& pos,
 
     const bool enemyHasQueen = pos.pieces(Them, QUEEN) != 0ULL;
     const int  enemyNpPhase  = pos.non_pawn_phase(Them);
-    if (!enemyHasQueen && enemyNpPhase < 4) {
-        return Score{};
-    }
+
+    // King safety is *never* zeroed out. A single enemy rook has no mating attack of
+    // its own, but it does have infiltration: reaching our second rank or an open
+    // file toward our king turns a won endgame into a mating net. Dropping the term
+    // entirely used to leave those endings blind while EG_KING pulled our king to
+    // the centre, which is precisely the king-walk failure this file had.
+    const bool hasHeavyAttacker = enemyHasQueen
+                               || (pos.pieces(Them, ROOK) != 0ULL)
+                               || enemyNpPhase >= 4;
 
     const Square   ksq        = pos.king_square(Us);
     const int      kf         = file_of(ksq);
@@ -553,8 +581,37 @@ Score eval_king_safety_side(const Position& pos,
         shelterPenalty = (shelterPenalty * 4) / 7;
     }
 
+    // Endgame king-drift: EG_KING rewards centralisation, which in a rook ending is
+    // exactly the wrong instinct. Restore the gradient that keeps the king near its
+    // own pawns, on the endgame term only — the middlegame shelter above keeps sole
+    // ownership of king placement while queens are on. Gated on the enemy still
+    // carrying heavy material: against a bare or pawn-only army there is nothing to
+    // shelter from, and the king must stay free to march and mop up.
+    int driftPenalty = 0;
+    if (ownPawns && enemyNpPhase >= 2) {
+        Bitboard shield = ownPawns;
+        int nearest = 8;
+        while (shield && nearest > 2) {
+            nearest = std::min(nearest, chebyshev_distance(ksq, bb::pop_lsb(shield)));
+        }
+        if (nearest > 2) driftPenalty = std::min((nearest - 2) * 7, 42);
+    }
+
+    // Rook infiltration, scored from the attack bitmaps already built by the piece
+    // loop: a rook reaching our second rank, or bearing directly on our king ring,
+    // is worth real material in a queenless ending.
+    int infiltration = 0;
+    if (!enemyHasQueen) {
+        const Bitboard secondRank = (Us == WHITE) ? bb::RANK_2 : bb::RANK_7;
+        const Bitboard rookReach  = themAtk.byType[ROOK];
+        const Bitboard kRing      = bb::king_ring(ksq);
+        infiltration = 9 * bb::popcount(rookReach & secondRank)
+                     + 7 * bb::popcount(rookReach & kRing);
+        if (infiltration > 36) infiltration = 36;
+    }
+
     int attackPenalty = 0;
-    if (themAtk.kingAtkCount >= 1) {
+    if (hasHeavyAttacker && themAtk.kingAtkCount >= 1) {
         const Bitboard kRing       = bb::king_ring(ksq);
         const Bitboard weakKingSq  = kRing & themAtk.all & ~usAtk.dbl;
         const Bitboard safeCheckSq = ~pos.pieces(Them) & ~usAtk.all;
@@ -587,9 +644,17 @@ Score eval_king_safety_side(const Position& pos,
         }
     }
 
-    const int totalMgPenalty = shelterPenalty + attackPenalty;
-    const int totalEgPenalty = attackPenalty / 8;
-    return Score{-totalMgPenalty, -totalEgPenalty};
+    // Without a queen the quadratic danger term is mostly noise, but the structural
+    // rook pressure must survive — that is the whole point of the term.
+    if (!enemyHasQueen) {
+        attackPenalty = (attackPenalty * 3) / 8;
+    }
+
+    // Shelter and attack noise belong to the middlegame; infiltration is a pure
+    // rook-ending signal and drift is felt only in the endgame.
+    const int mgPenalty = shelterPenalty + attackPenalty + infiltration / 2;
+    const int egPenalty = attackPenalty / 8 + infiltration + driftPenalty;
+    return Score{-mgPenalty, -egPenalty};
 }
 
 // Endgame draw scaling (out of SCALE_NORMAL = 128) to recognize fortresses, OCB, and unwinnable material
@@ -831,6 +896,13 @@ EvalTrace eval_core(const Position& pos) noexcept {
             }
             if (bb::square_bb(sq) & seventhRank) {
                 rookBonus += ROOK_ON_SEVENTH;
+                // The rook on the seventh is close to decisive when the enemy king is
+                // already pinned to its back rank with no exit.
+                const Bitboard enemyBackRank = (c == WHITE) ? bb::RANK_8 : bb::RANK_1;
+                if ((pos.pieces(them, KING) & enemyBackRank) != 0ULL
+                    && (mobAtk & bb::king_ring(pos.king_square(them))) != 0ULL) {
+                    rookBonus += ROOK_SEVENTH_FENCED;
+                }
             }
 
             const Bitboard kzHits = mobAtk & enemyKZone;
@@ -897,10 +969,14 @@ EvalTrace eval_core(const Position& pos) noexcept {
     const int scaledEg = (total.eg * scale) / SCALE_NORMAL;
     Value blended      = (total.mg * mgPhase + scaledEg * egPhase) / MAX_PHASE;
 
-    // Smooth 50-move rule drawishness decay (discourages shuffling when ahead, aids fortress defense)
+    // Smooth 50-move rule drawishness decay. It must only bite near the point where
+    // the draw actually becomes claimable: starting it at hmc=12 flattened every
+    // positional gradient in long endgame manoeuvres, where the king and rook often
+    // need twenty quiet moves to set up an infiltration.
     const int hmc = pos.halfmove_clock();
-    if (hmc >= 12) {
-        blended = (blended * (200 - std::min(hmc, 100))) / 200;
+    if (hmc >= 20) {
+        const int t = std::min(hmc, 100) - 20; // 0 .. 80
+        blended = (blended * (200 - t)) / 200; // 100% at 20 -> 60% at 100
     }
 
     tr.phase      = mgPhase;
