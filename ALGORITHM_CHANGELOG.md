@@ -1,4 +1,3 @@
-```markdown
 # Revert 1.1B2 Search Relaxations
 
 - **Date:** 2026-12-01
