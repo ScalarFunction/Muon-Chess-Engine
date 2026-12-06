@@ -217,7 +217,7 @@ bool see_ge(const Position& pos, Move m, int threshold) noexcept {
 }
 
 TimeBudget compute_time_budget(const SearchLimits& limits, Color stm,
-                               int moveOverheadMs) noexcept {
+                               int moveOverheadMs, int fullmoveNumber) noexcept {
     TimeBudget tb{};
     const auto overhead = static_cast<std::int64_t>(std::max(0, moveOverheadMs));
 
@@ -248,14 +248,39 @@ TimeBudget compute_time_budget(const SearchLimits& limits, Color stm,
         std::int64_t mtg = 28;
         if (limits.movestogo > 0) {
             mtg = std::clamp<std::int64_t>(limits.movestogo + 1, 2, 50);
-        } else if (rem < 4000) {
-            mtg = 33;
+        } else {
+            // Conserve slightly in early opening (moves 1-11) to fund complex middlegames
+            const int openingExtra = std::max(0, 12 - std::max(1, fullmoveNumber)) / 2;
+            mtg = 28 + static_cast<std::int64_t>(openingExtra);
+            if (rem < 1500) {
+                mtg = std::max<std::int64_t>(mtg, 44);
+            } else if (rem < 4000) {
+                mtg = std::max<std::int64_t>(mtg, 36);
+            }
+            if (inc == 0 && rem < 10000) {
+                mtg += (rem < 4000) ? 6 : 4;
+            }
         }
 
-        const std::int64_t base = avail / mtg + (inc * 3) / 4;
+        // Never allow increment contribution to overwhelm a shallow remaining clock
+        const std::int64_t incContrib = std::min((inc * 3) / 4, avail / 3);
+        const std::int64_t base = avail / mtg + incContrib;
 
-        const std::int64_t softCap = std::max<std::int64_t>(1, (avail * 32) / 100);
-        const std::int64_t hardCap = std::max<std::int64_t>(1, (avail * 65) / 100);
+        int softCapPct = 28;
+        int hardCapPct = 55;
+        tb.maxScalePct = 225;
+        if (rem < 1000) {
+            softCapPct     = 14;
+            hardCapPct     = 28;
+            tb.maxScalePct = 130;
+        } else if (rem < 4000) {
+            softCapPct     = 20;
+            hardCapPct     = 40;
+            tb.maxScalePct = 160;
+        }
+
+        const std::int64_t softCap = std::max<std::int64_t>(1, (avail * softCapPct) / 100);
+        const std::int64_t hardCap = std::max<std::int64_t>(1, (avail * hardCapPct) / 100);
 
         tb.softMs      = std::clamp<std::int64_t>((base * 75) / 100, 1, softCap);
         tb.hardMs      = std::clamp<std::int64_t>((base * 30) / 10, tb.softMs, hardCap);
@@ -1231,7 +1256,8 @@ SearchResult SearchEngine::search(const Position& rootPos, const SearchLimits& l
     startTime_ = std::chrono::steady_clock::now();
     stop_.store(false, std::memory_order_relaxed);
     maxNodes_  = limits.maxNodes;
-    budget_    = compute_time_budget(limits, rootPos.side_to_move(), moveOverheadMs_);
+    budget_    = compute_time_budget(limits, rootPos.side_to_move(),
+                                     moveOverheadMs_, rootPos.fullmove_number());
     tt_.new_search();
 
     Position pos = rootPos;
@@ -1407,7 +1433,8 @@ SearchResult SearchEngine::search(const Position& rootPos, const SearchLimits& l
 
         const std::int64_t spent = elapsed_ms();
         if (budget_.timeLimited && !limits.infinite) {
-            if (onlyOneMove && !budget_.strictFixed && depth >= 6) {
+            if (onlyOneMove && !budget_.strictFixed
+                && (depth >= 4 || (depth >= 2 && spent >= std::min<std::int64_t>(budget_.softMs / 4, 20)))) {
                 break;
             }
             if (budget_.strictFixed) {
@@ -1424,7 +1451,7 @@ SearchResult SearchEngine::search(const Position& rootPos, const SearchLimits& l
                 const int nodeScale = static_cast<int>(150.0 - 100.0 * bestShare);
                 const int stabScale = (stableCount >= 4) ? -16 : (stableCount >= 2 ? -8 : 10);
                 const int pct = std::clamp(nodeScale + stabScale + failLowBump + scoreDropBump,
-                                           50, 225);
+                                           50, budget_.maxScalePct);
 
                 const std::int64_t dynSoft = std::min(
                     budget_.hardMs,

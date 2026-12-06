@@ -35,6 +35,7 @@ struct SearchResult {
 struct TimeBudget {
     std::int64_t softMs      = 0;
     std::int64_t hardMs      = 0;
+    int          maxScalePct = 225;
     bool         timeLimited = false;
     bool         strictFixed = false; // True for `go movetime`
 };
@@ -44,7 +45,7 @@ bool see_ge(const Position& pos, Move m, int threshold) noexcept;
 
 // Compute conservative soft and hard millisecond budgets for UCI clocks (blitz/bullet/classical)
 TimeBudget compute_time_budget(const SearchLimits& limits, Color stm,
-                               int moveOverheadMs) noexcept;
+                               int moveOverheadMs, int fullmoveNumber = 1) noexcept;
 
 class SearchEngine {
 public:
