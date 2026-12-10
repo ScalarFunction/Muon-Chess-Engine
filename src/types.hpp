@@ -13,7 +13,7 @@ using Key      = std::uint64_t;
 using Value    = int;
 
 inline constexpr const char* ENGINE_NAME    = "Muon";
-inline constexpr const char* ENGINE_VERSION = "1.2";
+inline constexpr const char* ENGINE_VERSION = "1.1D";
 inline constexpr const char* ENGINE_AUTHOR  = "Lucas Harris";
 
 inline constexpr int MAX_PLY   = 128;
@@ -25,8 +25,9 @@ inline constexpr Value VALUE_DRAW      = 0;
 inline constexpr Value VALUE_NONE      = 32002;
 inline constexpr Value VALUE_INFINITE  = 32001;
 inline constexpr Value VALUE_MATE      = 32000;
-inline constexpr Value VALUE_MATE_IN_MAX_PLY  = VALUE_MATE - MAX_PLY;
+inline constexpr Value VALUE_MATE_IN_MAX_PLY  = VALUE_MATE - 2 * MAX_PLY;
 inline constexpr Value VALUE_MATED_IN_MAX_PLY = -VALUE_MATE_IN_MAX_PLY;
+inline constexpr Value VALUE_EVAL_MAX         = 30000;
 
 enum Color : int {
     WHITE = 0,
@@ -239,21 +240,46 @@ inline std::string move_to_uci(Move m) {
     return s;
 }
 
-// Tapered evaluation score packed into int32 (mg in low 16 bits, eg in high 16 bits)
+// Tapered evaluation score packed into a single int32_t (mg in low 16 bits, eg in high 16 bits)
 struct Score {
-    int mg = 0;
-    int eg = 0;
+    std::int32_t raw = 0;
 
     constexpr Score() noexcept = default;
-    constexpr Score(int m, int e) noexcept : mg(m), eg(e) {}
+    constexpr explicit Score(std::int32_t packed) noexcept : raw(packed) {}
+    constexpr Score(int m, int e) noexcept
+        : raw(static_cast<std::int32_t>(
+              (static_cast<std::uint32_t>(static_cast<std::uint16_t>(static_cast<std::int16_t>(e))) << 16) +
+              static_cast<std::uint32_t>(static_cast<std::int32_t>(m)))) {}
 
-    constexpr Score operator+(Score rhs) const noexcept { return {mg + rhs.mg, eg + rhs.eg}; }
-    constexpr Score operator-(Score rhs) const noexcept { return {mg - rhs.mg, eg - rhs.eg}; }
-    constexpr Score operator-() const noexcept { return {-mg, -eg}; }
-    constexpr Score operator*(int k) const noexcept { return {mg * k, eg * k}; }
-    constexpr Score& operator+=(Score rhs) noexcept { mg += rhs.mg; eg += rhs.eg; return *this; }
-    constexpr Score& operator-=(Score rhs) noexcept { mg -= rhs.mg; eg -= rhs.eg; return *this; }
+    constexpr int mg() const noexcept {
+        return static_cast<int>(static_cast<std::int16_t>(static_cast<std::uint16_t>(raw & 0xFFFF)));
+    }
+    constexpr int eg() const noexcept {
+        return static_cast<int>(static_cast<std::int16_t>(
+            static_cast<std::uint16_t>((static_cast<std::uint32_t>(raw) + 0x8000u) >> 16)));
+    }
+
+    constexpr Score operator+(Score rhs) const noexcept {
+        return Score(static_cast<std::int32_t>(
+            static_cast<std::uint32_t>(raw) + static_cast<std::uint32_t>(rhs.raw)));
+    }
+    constexpr Score operator-(Score rhs) const noexcept {
+        return Score(static_cast<std::int32_t>(
+            static_cast<std::uint32_t>(raw) - static_cast<std::uint32_t>(rhs.raw)));
+    }
+    constexpr Score operator-() const noexcept {
+        return Score(static_cast<std::int32_t>(0u - static_cast<std::uint32_t>(raw)));
+    }
+    constexpr Score operator*(int k) const noexcept {
+        return Score(static_cast<std::int32_t>(
+            static_cast<std::uint32_t>(raw) * static_cast<std::uint32_t>(k)));
+    }
+    constexpr Score& operator+=(Score rhs) noexcept { *this = *this + rhs; return *this; }
+    constexpr Score& operator-=(Score rhs) noexcept { *this = *this - rhs; return *this; }
+    constexpr bool operator==(Score rhs) const noexcept { return raw == rhs.raw; }
+    constexpr bool operator!=(Score rhs) const noexcept { return raw != rhs.raw; }
 };
+static_assert(sizeof(Score) == 4, "Packed Score must be 4 bytes");
 
 constexpr Value mated_in(int ply) noexcept { return -VALUE_MATE + ply; }
 constexpr Value mate_in(int ply) noexcept { return VALUE_MATE - ply; }
@@ -264,7 +290,7 @@ constexpr bool is_mate_score(Value v) noexcept {
 
 // Simple fixed-capacity stack list for zero-allocation move generation
 struct MoveList {
-    std::array<Move, MAX_MOVES> moves{};
+    std::array<Move, MAX_MOVES> moves;
     int count = 0;
 
     void clear() noexcept { count = 0; }

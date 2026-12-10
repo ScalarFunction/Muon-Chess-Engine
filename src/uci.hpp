@@ -2,9 +2,9 @@
 
 #include "position.hpp"
 #include "search.hpp"
+#include "thread.hpp"
 
 #include <string>
-#include <thread>
 
 namespace muon {
 
@@ -33,9 +33,9 @@ private:
     void handle_go(const std::string& rest);
     void handle_perft(const std::string& rest);
 
-    Position     pos_;
-    SearchEngine engine_;
-    std::thread  searchThread_;
+    Position      pos_;
+    SearchEngine  engine_;
+    ManagedThread searchThread_;
 };
 
 } // namespace muon

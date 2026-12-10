@@ -906,7 +906,7 @@ bool Position::verify_integrity() const noexcept {
     }
     if (nonPawnKey_[WHITE] != npk[WHITE] || nonPawnKey_[BLACK] != npk[BLACK]) return false;
     if (minorKey_ != mk) return false;
-    if (psqt_.mg != ps.mg || psqt_.eg != ps.eg) return false;
+    if (psqt_ != ps) return false;
     if (phase_ != ph) return false;
     return true;
 }

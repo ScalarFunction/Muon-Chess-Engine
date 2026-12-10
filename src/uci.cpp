@@ -163,8 +163,8 @@ void UciEngine::handle_uci() {
               << "id author " << ENGINE_AUTHOR << '\n'
               << "option name Hash type spin default 64 min 1 max 4096\n"
               << "option name Threads type spin default 1 min 1 max 64\n"
+              << "option name MultiPV type spin default 1 min 1 max 64\n"
               << "option name Move Overhead type spin default 15 min 0 max 2000\n"
-              << "option name EvalFile type string default <empty>\n"
               << "option name Clear Hash type button\n"
               << "uciok" << std::endl;
 }
@@ -206,15 +206,14 @@ void UciEngine::handle_setoption(const std::string& rest) {
     } else if (key == "threads") {
         int t = 1;
         if (parse_int(value, t)) engine_.set_threads(t);
+    } else if (key == "multipv") {
+        int mpv = 1;
+        if (parse_int(value, mpv)) engine_.set_multipv(mpv);
     } else if (key == "move overhead") {
         int ms = 15;
         if (parse_int(value, ms)) engine_.set_move_overhead(ms);
     } else if (key == "clear hash") {
         engine_.clear_hash();
-    } else if (key == "evalfile") {
-        std::string status;
-        eval::load_eval_file(value, status);
-        std::cout << status << std::endl;
     }
 }
 
@@ -295,9 +294,9 @@ void UciEngine::handle_go(const std::string& rest) {
         }
     }
 
-    // Launch search asynchronously so stdin remains responsive to `stop`, `isready`, `quit`
+    // Launch search asynchronously on an 8 MiB stack so stdin remains responsive
     Position snapshot = pos_;
-    searchThread_ = std::thread([this, snapshot = std::move(snapshot), limits]() mutable {
+    searchThread_ = ManagedThread::spawn([this, snapshot = std::move(snapshot), limits]() mutable {
         const SearchResult res = engine_.search(snapshot, limits, true);
         std::cout << "bestmove " << move_to_uci(res.bestMove);
         if (res.ponderMove != MOVE_NONE) {

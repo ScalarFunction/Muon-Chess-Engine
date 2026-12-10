@@ -1,4 +1,4 @@
-# Muon 1.1 — Zero-Dependency C++20 UCI Chess Engine
+# Muon 1.1D — Zero-Dependency C++20 Classical UCI Chess Engine
 # Portable across Linux & macOS (x86_64 and Apple Silicon ARM64) with g++ or clang++.
 #
 # Usage:
@@ -16,8 +16,8 @@ OBJ_DIR  := build
 
 CXX      ?= g++
 PEXT     ?= 0
-LTO      ?= 1
-ARCH     ?= -march=native
+LTO      := 1
+ARCH     := -march=native
 
 UNAME_S  := $(shell uname -s 2>/dev/null || echo Unknown)
 UNAME_M  := $(shell uname -m 2>/dev/null || echo Unknown)

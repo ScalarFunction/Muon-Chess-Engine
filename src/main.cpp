@@ -1,4 +1,5 @@
 #include "bitboard.hpp"
+#include "eval.hpp"
 #include "search.hpp"
 #include "uci.hpp"
 #include "zobrist.hpp"
@@ -12,6 +13,7 @@ int main(int argc, char* argv[]) {
     // One-time static initialization (zero external files, sub-millisecond startup)
     muon::bb::init();
     muon::zobrist::init();
+    muon::eval::init();
     muon::SearchEngine::init();
 
     muon::UciEngine uci;

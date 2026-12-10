@@ -58,10 +58,12 @@ public:
     void set_hash_mb(std::size_t mb) { tt_.resize(mb); }
     void clear_hash() noexcept { tt_.clear(); }
     void set_threads(int n) noexcept { threads_ = std::clamp(n, 1, 64); }
+    void set_multipv(int n) noexcept { multiPv_ = std::clamp(n, 1, 64); }
     void set_move_overhead(int ms) noexcept { moveOverheadMs_ = std::clamp(ms, 0, 2000); }
 
     std::size_t hash_mb() const noexcept { return tt_.size_mb(); }
     int threads() const noexcept { return threads_; }
+    int multipv() const noexcept { return multiPv_; }
     int move_overhead() const noexcept { return moveOverheadMs_; }
 
     void new_game() noexcept;
@@ -85,7 +87,7 @@ private:
     // Dense continuation table [stm][prevPt(0..5)][prevTo(0..63)] -> ContSlice (576 KiB)
     using ContHistTable = std::array<std::array<std::array<ContSlice, SQUARE_NB>, 6>, COLOR_NB>;
 
-    struct WorkerState {
+    struct alignas(64) WorkerState {
         std::array<std::array<Move, 2>, MAX_PLY> killers{};
         std::array<std::array<Move, SQUARE_NB>, PIECE_NB> counterMoves{};
         std::array<std::array<std::array<int, SQUARE_NB>, SQUARE_NB>, COLOR_NB> history{};
@@ -99,10 +101,6 @@ private:
         std::unique_ptr<ContHistTable> contHist2 = std::make_unique<ContHistTable>();
 
         // Multi-table Evaluation Correction History (total 258 KiB, L2-resident):
-        //   1. Pawn structure hash
-        //   2. White & Black non-pawn piece structure hashes
-        //   3. Minor+King structure hash
-        //   4. 1-ply continuation (prevPiece x prevTo) eval correction
         std::array<std::array<std::int16_t, CORR_SIZE>, COLOR_NB> pawnCorrHist{};
         std::array<std::array<std::array<std::int16_t, CORR_SIZE>, COLOR_NB>, COLOR_NB> nonPawnCorrHist{};
         std::array<std::array<std::int16_t, CORR_SIZE>, COLOR_NB> minorCorrHist{};
@@ -150,10 +148,12 @@ private:
     std::int64_t elapsed_ms() const noexcept;
 
     void emit_info(const WorkerState& w, int depth, Value score,
-                   Bound bound, Move fallbackMove) const;
+                   Bound bound, Move fallbackMove, int multiPvIdx = 0,
+                   const Move* customPv = nullptr, int customPvLen = 0) const;
 
     TranspositionTable tt_;
     int threads_        = 1;
+    int multiPv_        = 1;
     int moveOverheadMs_ = 15;
 
     std::atomic<bool> stop_{false};

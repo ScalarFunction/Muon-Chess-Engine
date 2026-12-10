@@ -131,9 +131,11 @@ void TranspositionTable::store(Key key, Move move, Value score, Value staticEval
     }
 
     const auto packedScore = static_cast<std::int16_t>(
-        std::clamp<int>(score_to_tt(score, ply), -VALUE_INFINITE, VALUE_INFINITE));
+        std::clamp<int>(score_to_tt(score, ply), -VALUE_MATE, VALUE_MATE));
     const auto packedEval  = static_cast<std::int16_t>(
-        std::clamp<int>(staticEval, -VALUE_INFINITE, VALUE_INFINITE));
+        (staticEval == VALUE_NONE)
+            ? VALUE_NONE
+            : std::clamp<int>(staticEval, -VALUE_EVAL_MAX, VALUE_EVAL_MAX));
 
     const std::uint64_t newRaw = pack(bestMove, packedScore, packedEval,
                                       clampedDepth, generation_, bound, storePv);

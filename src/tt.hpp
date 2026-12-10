@@ -88,15 +88,15 @@ public:
     // Normalize mate scores from search-ply-relative to root-independent distance
     static Value score_to_tt(Value score, int ply) noexcept {
         if (score == VALUE_NONE) return VALUE_NONE;
-        if (score >= VALUE_MATE_IN_MAX_PLY)  return score + ply;
-        if (score <= VALUE_MATED_IN_MAX_PLY) return score - ply;
+        if (score >= VALUE_MATE_IN_MAX_PLY)  return std::min<Value>(VALUE_MATE, score + ply);
+        if (score <= VALUE_MATED_IN_MAX_PLY) return std::max<Value>(-VALUE_MATE, score - ply);
         return score;
     }
 
     static Value score_from_tt(Value score, int ply) noexcept {
         if (score == VALUE_NONE) return VALUE_NONE;
-        if (score >= VALUE_MATE_IN_MAX_PLY)  return score - ply;
-        if (score <= VALUE_MATED_IN_MAX_PLY) return score + ply;
+        if (score >= VALUE_MATE_IN_MAX_PLY)  return std::max<Value>(VALUE_MATE_IN_MAX_PLY, score - ply);
+        if (score <= VALUE_MATED_IN_MAX_PLY) return std::min<Value>(VALUE_MATED_IN_MAX_PLY, score + ply);
         return score;
     }
 
